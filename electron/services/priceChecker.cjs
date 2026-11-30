@@ -103,6 +103,7 @@ class PriceChecker {
       const result = store.sourceType === 'telegram'
         ? await fetchTelegramChannel(store.url)
         : await fetchAndParse(store.url, reportProgress)
+      if (!result.products.length) throw new Error('Товары с ценами не найдены. Проверьте источник и настройки парсинга.')
       reportProgress({ phase: 'saving', pages: null, products: result.products.length })
       const now = new Date().toISOString()
 
@@ -159,6 +160,7 @@ class PriceChecker {
           }
           if (parsed.name && !existing.manualFields?.name) existing.name = parsed.name
           existing.lastChecked = now
+          existing.missingSince = null
           if (parsed.url) existing.sourceUrl = parsed.url
           if (parsed.imageUrl) existing.imageUrl = parsed.imageUrl
           if (parsed.description) existing.description = parsed.description
@@ -177,29 +179,25 @@ class PriceChecker {
             sourceKey: parsed.sourceKey || null
           }, { save: false })
           matchedProductIds.add(product.id)
+          product.lastChecked = now
           this.storeService.recordPrice(storeId, product.id, parsed.price, parsed.currency, { save: false })
           added++
         }
       }
 
-      // Автоочистка: предложения, которых больше нет на странице, удаляем —
-      // но только если парсинг вернул достаточно товаров (защита от частичной
-      // загрузки JS-страницы) и не трогаем поля, закреплённые вручную.
+      // Missing items can reflect a partial crawl; keep their history and matches.
       const isLocked = product => Boolean(product.manualFields?.name || product.manualFields?.url || product.manualFields?.price)
-      const prunable = store.products.filter(product => !isLocked(product) && !matchedProductIds.has(product.id))
-      const autoCount = store.products.filter(product => !isLocked(product)).length
-      const parsedCount = result.products.length
-      let removed = 0
-      if (parsedCount > 0 && parsedCount >= Math.max(2, Math.ceil(autoCount / 2))) {
-        removed = this.storeService.removeProducts(storeId, prunable.map(product => product.id))
-      }
+      const prunable = store.products.filter(product => !isLocked(product) && (product.sourceKey || product.sourceUrl || product.url) && !matchedProductIds.has(product.id))
+      for (const product of prunable) product.missingSince ||= now
+      const removed = 0
 
       this.storeService.update(storeId, {
         status: 'ok',
         lastCheck: now,
         lastSuccessCheck: now,
         lastError: null,
-        pageTitle: result.title
+        pageTitle: result.title,
+        missingProductsCount: prunable.length
       })
 
       this.status.totalChecks++

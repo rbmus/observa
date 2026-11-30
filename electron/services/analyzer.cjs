@@ -11,6 +11,44 @@ const GENERIC_WORDS = new Set(['subscription', 'subscriptions', 'подписк�
 const UNIT_MONTHS = { month: 1, year: 12, week: 0.25, day: 1 / 30 }
 const INVALID_PRODUCT_NAME = /ничего не выбрано|выберите приложения|товар без названия|без названия|^(?:поддержк\p{L}*|support(?:\s+service)?)$/iu
 
+// Only aliases with an unambiguous product identity belong here. Do not use
+// description or price as proof that two offers describe the same product.
+const PRODUCT_ALIASES = [
+  ['сбербанк', /(?<![\p{L}\p{N}])(?:сбер\s*банк(?:\s*онлайн)?|sberbank(?:\s*online)?)(?![\p{L}\p{N}])/giu],
+  ['тинькофф', /(?<![\p{L}\p{N}])(?:т[\s-]*банк|тинькофф(?:\s*банк)?|t[\s-]*bank|tinkoff)(?![\p{L}\p{N}])/giu],
+  ['альфабанк', /(?<![\p{L}\p{N}])(?:альфа[\s-]*банк|alfa[\s-]*bank)(?![\p{L}\p{N}])/giu],
+  ['газпромбанк', /(?<![\p{L}\p{N}])(?:газпром[\s-]*банк|gazprombank)(?![\p{L}\p{N}])/giu],
+  ['2гис', /(?<![\p{L}\p{N}])(?:2\s*(?:гис|gis)|дубль\s*гис)(?![\p{L}\p{N}])/giu],
+  ['вконтакте', /(?<![\p{L}\p{N}])(?:в\s*контакте|вк(?!\s*(?:видео|музык\p{L}*))|vk(?!\s*(?:video|music)))(?![\p{L}\p{N}])/giu],
+  ['вквидео', /(?<![\p{L}\p{N}])(?:вк\s*видео|vk\s*video)(?![\p{L}\p{N}])/giu],
+  ['вкмузыка', /(?<![\p{L}\p{N}])(?:вк\s*музык\p{L}*|vk\s*music)(?![\p{L}\p{N}])/giu],
+  ['почтамайл', /(?<![\p{L}\p{N}])(?:почта\s*mail(?:\.ru)?|майл\s*почта|mail(?:\.ru)?\s*почта)(?![\p{L}\p{N}])/giu],
+  ['одноклассники', /(?<![\p{L}\p{N}])(?:одноклассники|odnoklassniki)(?![\p{L}\p{N}])/giu],
+  ['авито', /(?<![\p{L}\p{N}])(?:авито|avito)(?![\p{L}\p{N}])/giu],
+  ['озон', /(?<![\p{L}\p{N}])(?:озон|ozon)(?![\p{L}\p{N}])/giu],
+  ['вайлдберриз', /(?<![\p{L}\p{N}])(?:вайлдберриз|wildberries)(?![\p{L}\p{N}])/giu],
+  ['яндекспэй', /(?<![\p{L}\p{N}])(?:яндекс\s*п[эе]й|yandex\s*pay)(?![\p{L}\p{N}])/giu],
+  ['окко', /(?<![\p{L}\p{N}])(?:окко|okko)(?![\p{L}\p{N}])/giu],
+  ['chatgpt', /(?<![\p{L}\p{N}])chat\s*gpt(?![\p{L}\p{N}])/giu],
+  ['psplus', /(?<![\p{L}\p{N}])(?:playstation\s*plus|ps\s*plus)(?![\p{L}\p{N}])/giu],
+  ['telegram', /(?<![\p{L}\p{N}])(?:телеграм(?:м)?|telegram)(?![\p{L}\p{N}])/giu]
+]
+
+function canonicalProductText(value) {
+  let text = String(value || '').toLocaleLowerCase('ru').replace(/ё/g, 'е')
+  let knownProduct = false
+  for (const [canonical, pattern] of PRODUCT_ALIASES) {
+    pattern.lastIndex = 0
+    text = text.replace(pattern, () => { knownProduct = true; return ` ${canonical} ` })
+  }
+  // These words describe installing an app, not a different app. A subscription,
+  // business edition, Plus, region or other qualifier is deliberately retained.
+  if (knownProduct && !/(?<![\p{L}\p{N}])(?:подписк\p{L}*|subscription|premium|премиум|plus|плюс|карта|card|gift)(?![\p{L}\p{N}])/iu.test(text)) {
+    text = text.replace(/(?<![\p{L}\p{N}])(?:установк\p{L}*|установить|install(?:ation)?|приложени\p{L}*|applications?|apps?|iphone|айфон|ios|удаленн\p{L}*|удалённ\p{L}*|новая\s+версия|для|на)(?![\p{L}\p{N}])/giu, ' ')
+  }
+  return text
+}
+
 // Канонические kind-ы для атрибута «N <единица>»: русские и английские
 // варианты одного понятия должны давать одинаковый variant, иначе
 // «Netflix 4 устройства» и «Netflix 4 devices» не совпадут.
@@ -25,7 +63,6 @@ function attributeKind(kind) {
 
 function cleanComparableName(value) {
   return String(value || '').replace(/[\u00a0\u202f]/g, ' ')
-    .replace(/\d[\d\s.,]*\s*(?:₽|руб(?:лей|ля)?|р\.|rub|usd|eur|€|\$|gbp|£)(?:\s*\/\s*(?:шт\.?|мес\.?|month))?/giu, ' ')
     .replace(/[−–—-]\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
     .replace(/(?<![\p{L}\p{N}])(?:популярн\p{L}*|popular)(?![\p{L}\p{N}])/giu, ' ')
     .replace(/(?:\s*[·|]\s*)?(?:\/\s*(?:мес\.?|месяц\p{L}*|months?))\s*$/iu, ' ')
@@ -34,11 +71,13 @@ function cleanComparableName(value) {
 }
 
 function normalizeMatchName(value) {
-  let text = String(value || '').toLocaleLowerCase('ru').replace(/ё/g, 'е')
+  let text = canonicalProductText(value)
   // SKU-атрибуты (объём памяти, качество видео, число устройств/профилей)
   // выносим в variant: «iPhone 15 128GB» и «iPhone 15 256GB» — разные товары,
   // а «Netflix 4K» и «Netflix HD» сравнивать по цене некорректно.
   const attributes = []
+  const subscription = /(?<![\p{L}\p{N}])(?:подписк\p{L}*|subscriptions?)(?![\p{L}\p{N}])/iu.test(text) || /(?<![\p{L}\p{N}])(?:psplus|premium|премиум)(?![\p{L}\p{N}])/iu.test(text)
+  if (subscription) attributes.push('kind subscription')
   text = text
     .replace(/(\d+(?:[.,]\d+)?)\s*(тб|гб|tb|gb)(?![\p{L}\p{N}])/giu, (match, amount, unit) => {
       const normalizedUnit = unit.startsWith('т') || unit === 'tb' ? 'tb' : 'gb'
@@ -56,7 +95,16 @@ function normalizeMatchName(value) {
       return ' '
     })
   text = text.replace(/[−–—-]\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
-    .replace(/\d[\d\s.,]*\s*(?:₽|руб(?:лей|ля)?|р\.|rub|usd|eur|€|\$|gbp|£)/giu, ' ')
+    .replace(/([$€£])\s*(\d[\d\s.,]*)/gu, (_, unit, amount) => {
+      const currency = unit === '$' ? 'usd' : unit === '€' ? 'eur' : 'gbp'
+      attributes.push(`nominal${amount.trim().replace(/[\s\u00a0\u202f]/g, '').replace(',', '.')} ${currency}`)
+      return ' '
+    })
+    .replace(/(\d[\d\s.,]*)\s*(₽|руб(?:лей|ля)?|р\.|rub|usd|eur|€|\$|gbp|£)/giu, (_, amount, unit) => {
+      const currency = /^(?:₽|руб|р\.|rub)/i.test(unit) ? 'rub' : /^(?:\$|usd)$/i.test(unit) ? 'usd' : /^(?:€|eur)$/i.test(unit) ? 'eur' : 'gbp'
+      attributes.push(`nominal${amount.replace(/[\s\u00a0\u202f]/g, '').replace(',', '.')} ${currency}`)
+      return ' '
+    })
     .replace(/(?<![\p{L}\p{N}])(?:мес\.?|месячн\p{L}*|monthly|months?|per\s*month)(?![\p{L}\p{N}])/giu, ' month ')
     .replace(/(?<![\p{L}\p{N}])(?:месяц\p{L}*|monthly|months?)(?![\p{L}\p{N}])/giu, ' month ')
     .replace(/(?<![\p{L}\p{N}])(?:годов\p{L}*|год\p{L}*|лет|annual(?:ly)?|yearly|years?)(?![\p{L}\p{N}])/giu, ' year ')
@@ -133,6 +181,10 @@ function storeIdentity(store) {
     const parsed = new URL(store.url)
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
     if (store.sourceType === 'telegram') return `${host}/${parsed.pathname.split('/').filter(Boolean).filter(part => part !== 's').join('/')}`
+    if (host === 'magap.ru') {
+      const match = parsed.pathname.match(/^\/b\/([^/]+)/i)
+      if (match) return `${host}/b/${match[1].toLowerCase()}`
+    }
     // Subdomains belong to the same seller (installios.ru / orders.installios.ru),
     // so comparisons treat them as one store instead of fake competitors.
     return getDomain(host) || host
@@ -170,7 +222,8 @@ class Analyzer {
       currency: product.currency || 'RUB',
       lastChecked: product.lastChecked || store.lastCheck || null,
       lastSuccessCheck: store.lastSuccessCheck || (store.status === 'ok' ? store.lastCheck : null),
-      stale: store.enabled !== false && (!product.lastChecked || Date.now() - new Date(product.lastChecked).getTime() > Math.max(Number(store.checkIntervalMin || 60) * 2 * 60 * 1000, 60 * 60 * 1000)),
+      stale: store.enabled === false || Boolean(product.missingSince) || (!product.manualFields?.price && (!product.lastChecked || Date.now() - new Date(product.lastChecked).getTime() > Math.max(Number(store.checkIntervalMin || 60) * 2 * 60 * 1000, 60 * 60 * 1000))),
+      missingSince: product.missingSince || null,
       staleAfterMs: Math.max(Number(store.checkIntervalMin || 60) * 2 * 60 * 1000, 60 * 60 * 1000),
       url: product.url || store.url,
       imageUrl: product.imageUrl || null,
@@ -250,7 +303,10 @@ class Analyzer {
     }
     const candidateBuckets = new Map()
     for (const { store, product } of allItems) {
-      if (product.price == null || !Number.isFinite(Number(product.price))) continue
+      if (store.enabled === false || product.missingSince || product.price == null || !Number.isFinite(Number(product.price)) || Number(product.price) <= 0) continue
+      const lastChecked = product.lastChecked || store.lastSuccessCheck
+      const staleAfterMs = Math.max(Number(store.checkIntervalMin || 60) * 2 * 60 * 1000, 60 * 60 * 1000)
+      if (!product.manualFields?.price && (!lastChecked || Date.now() - new Date(lastChecked).getTime() > staleAfterMs)) continue
       const currency = product.currency || 'RUB'
       const originalName = String(product.name || '').trim()
       if (INVALID_PRODUCT_NAME.test(originalName)) continue
@@ -331,6 +387,19 @@ class Analyzer {
       })
       refs.forEach(offer => manuallyAssigned.add(refKey(offer)))
     }
+    // A confirmed group must still accept newly discovered exact equivalents
+    // from other sellers. Only attach a candidate when it matches every member;
+    // previously rejected pairs and the one-offer-per-seller rule still apply.
+    for (const group of groups) {
+      for (const candidate of candidates) {
+        if (manuallyAssigned.has(refKey(candidate))) continue
+        if (candidate.currency.toUpperCase() !== group.currency.toUpperCase()) continue
+        if (group.offers.some(offer => offer.storeKey === candidate.storeKey || isSeparated(offer, candidate))) continue
+        if (!group.offers.every(offer => offer.matchName.key === candidate.matchName.key && offer.matchName.variant === candidate.matchName.variant)) continue
+        group.offers.push({ ...candidate, autoMatched: true })
+        manuallyAssigned.add(refKey(candidate))
+      }
+    }
     // Union-find clustering: кандидаты объединяются в группы сравнения по
     // рёбрам «похожести». Рёбра обрабатываются от большего score к меньшему,
     // поэтому результат не зависит от порядка обхода; несовместимые объединения
@@ -384,7 +453,7 @@ class Analyzer {
           const a = posting[left]
           const b = posting[right]
           if (a.storeKey === b.storeKey) continue
-          if (a.currency.toUpperCase() !== b.currency.toUpperCase()) continue
+          if (a.currency.toUpperCase() !== b.currency.toUpperCase() || a.matchName.variant !== b.matchName.variant) continue
           const pairKey = JSON.stringify([refKey(a), refKey(b)].sort())
           if (pairScores.has(pairKey)) continue
           const score = similarity(a.matchName, b.matchName)
@@ -412,7 +481,7 @@ class Analyzer {
           const a = posting[left]
           const b = posting[right]
           if (a.storeKey === b.storeKey) continue
-          if (a.currency.toUpperCase() !== b.currency.toUpperCase()) continue
+          if (a.currency.toUpperCase() !== b.currency.toUpperCase() || a.matchName.variant !== b.matchName.variant) continue
           const minLen = Math.min(a.descTokens.length, b.descTokens.length)
           if (minLen < 5) continue
           let shared = 0
@@ -440,7 +509,7 @@ class Analyzer {
       const rightCluster = clusters.get(rightRoot)
       if (!leftCluster || !rightCluster) continue
       if (leftCluster.currency !== rightCluster.currency) continue
-      if (edge.score < minimumScoreFor(leftCluster.rep.matchName, rightCluster.rep.matchName)) continue
+      if (edge.score < 0.999 || leftCluster.offers.some(a => rightCluster.offers.some(b => a.matchName.key !== b.matchName.key || a.matchName.variant !== b.matchName.variant))) continue
       if ([...rightCluster.storeKeys].some(storeKey => leftCluster.storeKeys.has(storeKey))) continue
       if (leftCluster.offers.some(offer => rightCluster.offers.some(other => isSeparated(offer, other)))) continue
       parent.set(rightRoot, leftRoot)
@@ -468,7 +537,7 @@ class Analyzer {
     const mutualPairs = new Set()
     for (const [ref, best] of bestMatchByRef) {
       const back = bestMatchByRef.get(best.otherRef)
-      if (back && back.otherRef === ref && best.score >= 0.5) {
+      if (back && back.otherRef === ref && best.score >= 0.999) {
         mutualPairs.add(JSON.stringify([ref, best.otherRef].sort()))
       }
     }
@@ -515,7 +584,7 @@ class Analyzer {
       const left = candidateByRef.get(leftRef)
       const right = candidateByRef.get(rightRef)
       if (!left || !right) continue
-      if (score >= minimumScoreFor(left.matchName, right.matchName)) continue
+      if (left.matchName.variant !== right.matchName.variant) continue
       const groupPairKey = [leftIndex, rightIndex].sort((a, b) => a - b).join('|')
       const existing = suggestionByGroupPair.get(groupPairKey)
       if (existing && existing.score >= score) continue
@@ -562,6 +631,7 @@ class Analyzer {
         matchedNames: [...new Set(offers.map(offer => offer.productName))],
         matchConfidence: group.confidence,
         manual: Boolean(group.manual),
+        matchMethod: group.manual ? 'manual' : new Set(offers.map(offer => offer.productName.toLocaleLowerCase('ru'))).size > 1 ? 'alias' : 'exact',
         offers,
         ownOffers,
         bestCompetitor,
@@ -586,6 +656,11 @@ class Analyzer {
       }
     }).sort((a, b) => b.spreadPercent - a.spreadPercent)
 
+    const comparableOwnRows = priceMatrix.filter(row => row.ownOffers.length && row.bestCompetitor && row.differencePercent != null)
+    const marketPosition = comparableOwnRows.length
+      ? comparableOwnRows.reduce((sum, row) => sum + row.differencePercent, 0) / comparableOwnRows.length
+      : null
+
     return {
       storesCount: stores.length,
       competitorStoresCount: stores.filter(s => s.role !== 'own').length,
@@ -598,6 +673,8 @@ class Analyzer {
       recentPriceChanges: [...latestChangeByProduct.values()].sort((a, b) => String(b.lastChangedAt).localeCompare(String(a.lastChangedAt))).slice(0, 12),
       comparisons: comparisons.slice(0, 50),
       priceMatrix,
+      marketPosition,
+      comparableOwnCount: comparableOwnRows.length,
       matchSuggestions,
       allOffers,
       storesStatus: stores.map(s => ({

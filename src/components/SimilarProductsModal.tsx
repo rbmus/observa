@@ -62,7 +62,7 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
           {loading
             ? 'Ищем похожие предложения…'
             : result
-              ? `Найдено предложений: ${result.offers.length}${result.offers.length ? ' — цены по всем источникам' : ''}`
+              ? `Сопоставлено: ${result.offers.length} · Похожих для проверки: ${result.suggestions?.length || 0}`
               : ''}
         </div>
 
@@ -74,7 +74,7 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
             <div className="similar-section-title">Сравнение цен по магазинам</div>
             <PriceCompareChart offers={result.offers} />
           </div>
-          <div className="similar-section-title">Похожие предложения на рынке</div>
+          <div className="similar-section-title">Уже сопоставлены</div>
           <div className="similar-grid">
             {result.offers.map(offer => (
               <div className={`product-card similar-card ${offer.storeId === storeId ? 'similar-card-own' : ''}`} key={`${offer.storeId}:${offer.productId}`}>
@@ -103,8 +103,16 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
           </div>
           </>
         ) : !loading && (
-          <div className="empty-state compact">Похожих товаров с ценами не найдено</div>
+          <div className="empty-state compact">Сопоставленных предложений пока нет</div>
         )}
+
+        {!!result?.suggestions?.length && <>
+          <div className="similar-section-title">Похожие предложения — требуют проверки</div>
+          <div className="similar-grid">{result.suggestions.map(offer => <div className="product-card similar-card" key={`${offer.storeId}:${offer.productId}`}>
+            <div className="product-img"><ProductImage imageUrl={offer.imageUrl} sourceUrl={offer.url || storeUrl} className="product-image" /></div>
+            <div className="product-body"><div className="product-name">{offer.productName}</div><div className="similar-store">{offer.storeName}</div><div className="product-price">{formatPrice(offer.price, offer.currency)}</div><div className="similar-match-reason">{offer.matchReason}</div>{offer.lastChecked && <div className="similar-store">Проверено {timeAgo(offer.lastChecked)}</div>}</div>
+          </div>)}</div>
+        </>}
 
         {history.length > 0 && (
           <div className="similar-history">

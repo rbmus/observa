@@ -1341,6 +1341,7 @@ select option { color: var(--text); background: var(--bg-card); }
 
 /* ---------- Similar modal sections ---------- */
 .similar-section-title { margin: 4px 0 10px; color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+.similar-match-reason { margin-top: 8px; color: var(--text-secondary); font-size: 11px; line-height: 1.35; }
 .similar-section-title + .similar-grid { margin-bottom: 16px; }
 
 .similar-compare {
@@ -1450,6 +1451,14 @@ select option { color: var(--text); background: var(--bg-card); }
 .ov-position-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
 .ov-position-stats > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ov-position-stats span { color: var(--text-secondary); font-size: 10px; }
+.position-bars { display: grid; gap: 12px; padding: 8px 0 20px; }
+.position-bar-row { display: grid; grid-template-columns: minmax(160px, 240px) minmax(100px, 1fr) 80px; align-items: center; gap: 14px; font-size: 12px; }
+.position-bar-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.position-bar-row > b { text-align: right; }
+.position-bar-track { height: 8px; background: var(--bg-secondary); border-radius: 8px; overflow: hidden; }
+.position-bar-fill { height: 100%; border-radius: 8px; background: var(--accent); }
+.position-bar-fill.up { background: var(--red); }
+.position-bar-fill.down { background: var(--green); }
 .ov-position-stats b { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .ov-position-stats small { overflow: hidden; color: var(--text-secondary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .ov-position-stats .up b { color: var(--red); }

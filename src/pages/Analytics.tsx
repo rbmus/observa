@@ -31,7 +31,7 @@ function sourceHost(url: string) {
 }
 
 function offerIsStale(offer: MarketOffer, now: number) {
-  return !offer.lastChecked || now - new Date(offer.lastChecked).getTime() > (offer.staleAfterMs || 60 * 60 * 1000)
+  return Boolean(offer.stale) || !offer.lastChecked || now - new Date(offer.lastChecked).getTime() > (offer.staleAfterMs || 60 * 60 * 1000)
 }
 
 export default function Analytics({ onOpenCompetitors, focus }: Props) {
@@ -65,7 +65,7 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
 
   useEffect(() => {
     refresh()
-    const clock = window.setInterval(() => setNow(Date.now()), 60_000)
+    const clock = window.setInterval(() => { setNow(Date.now()); void refresh() }, 60_000)
     let timer: number | undefined
     const unsubscribe = window.observa.onDataChanged(() => {
       window.clearTimeout(timer)
@@ -94,7 +94,7 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
   const allOffers = summary?.allOffers ?? []
   const imageByRef = new Map(allOffers.map(offer => [`${offer.storeId}|${offer.productId}`, offer.imageUrl]))
   const currencies = [...new Set([...priceMatrix.map(row => row.currency), ...allOffers.map(offer => offer.currency)])].sort()
-  const comparableOfferIds = new Set(priceMatrix.flatMap(row => row.offers.map(offer => `${offer.storeId}|${offer.productId}`)))
+  const comparableOfferIds = new Set(priceMatrix.filter(row => row.offers.length > 1).flatMap(row => row.offers.map(offer => `${offer.storeId}|${offer.productId}`)))
   const visibleOffers = (row: PriceMatrixRow) => row.offers.filter(offer => storeType === 'all' || (storeType === 'telegram' ? offer.sourceType === 'telegram' : offer.role === storeType))
   const filteredOffers = allOffers.filter(offer => {
     const text = `${offer.productName} ${offer.storeName} ${offer.category}`.toLocaleLowerCase()
@@ -109,6 +109,12 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
     return (!search.trim() || text.includes(search.trim().toLocaleLowerCase())) &&
       (currency === 'all' || row.currency === currency) && offers.length > 0 &&
       (!comparisonOnly || (row.ownOffers.length > 0 && !!row.bestCompetitor))
+  }).map(row => {
+    const offers = visibleOffers(row)
+    const ownOffers = offers.filter(offer => offer.role === 'own').sort((a, b) => a.price - b.price)
+    const bestCompetitor = offers.filter(offer => offer.role === 'competitor').sort((a, b) => a.price - b.price)[0] || null
+    const difference = ownOffers.length && bestCompetitor ? ownOffers[0].price - bestCompetitor.price : null
+    return { ...row, offers, ownOffers, bestCompetitor, matchedNames: [...new Set(offers.map(offer => offer.productName))], difference, differencePercent: difference != null && bestCompetitor && bestCompetitor.price > 0 ? difference / bestCompetitor.price * 100 : null }
   })
   const comparableCount = filteredMatrix.filter(row => row.ownOffers.length > 0 && row.bestCompetitor).length
   const offerCount = view === 'offers' ? filteredOffers.length : filteredMatrix.reduce((sum, row) => sum + visibleOffers(row).length, 0)
@@ -134,14 +140,16 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
       productName: row.productName,
       offers: row.offers as (PriceOffer | MarketOffer)[],
       confidence: row.matchConfidence,
-      manual: Boolean(row.manual)
+      manual: Boolean(row.manual),
+      matchMethod: row.matchMethod
     })),
     ...filteredOffers.filter(offer => offer.price != null && !matchedReviewRefs.has(`${offer.storeId}|${offer.productId}`)).map(offer => ({
       key: `offer:${offer.storeId}|${offer.productId}`,
       productName: offer.productName,
       offers: [offer] as (PriceOffer | MarketOffer)[],
       confidence: 0,
-      manual: false
+      manual: false,
+      matchMethod: undefined
     }))
   ]
   const chosenReviewEntries = reviewEntries.filter(entry => selectedReviewKeys.includes(entry.key))
@@ -269,12 +277,12 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
             </tr>)}
           </tbody></table></div>
         </section>}
-        <div className="table-wrap price-matrix-wrap"><table className="match-review-table"><thead><tr><th></th><th>Услуга / тариф</th><th>Предложения</th><th>Уверенность</th><th>Решение</th></tr></thead><tbody>
+        <div className="table-wrap price-matrix-wrap"><table className="match-review-table"><thead><tr><th></th><th>Услуга / тариф</th><th>Предложения</th><th>Как сопоставлено</th><th>Решение</th></tr></thead><tbody>
           {reviewEntries.map(entry => <tr key={entry.key}>
             <td><Checkbox checked={selectedReviewKeys.includes(entry.key)} onChange={checked => setSelectedReviewKeys(current => checked ? [...current, entry.key] : current.filter(key => key !== entry.key))} label="Выбрать для объединения" /></td>
             <td><div className="market-product-cell matrix-product-cell">{(() => { const imageOffer = entry.offers.find(offer => imageByRef.get(`${offer.storeId}|${offer.productId}`)) || entry.offers[0]; return imageOffer ? <ProductImage imageUrl={imageByRef.get(`${imageOffer.storeId}|${imageOffer.productId}`)} sourceUrl={imageOffer.url} className="market-product-image" placeholderClassName="market-product-placeholder" placeholderIcon="tag" /> : null })()}<span><b data-tooltip={entry.productName}>{entry.productName}</b>{entry.manual && <small className="matrix-source">Закреплено вручную</small>}</span></div></td>
             <td><div className="offer-list">{entry.offers.map(offer => <span key={`${offer.storeId}-${offer.productId}`}><ProductImage imageUrl={imageByRef.get(`${offer.storeId}|${offer.productId}`)} sourceUrl={offer.url} className="offer-thumb" placeholderClassName="offer-thumb offer-thumb-placeholder" placeholderIcon="tag" /><b data-tooltip={offer.storeName}>{offer.storeName}</b> {offer.price == null ? 'Нет цены' : formatPrice(offer.price, offer.currency)}<small data-tooltip={offer.productName}>{offer.productName}</small>{offer.sameNameOffers?.length ? <small data-tooltip={offer.sameNameOffers.join(' · ')}>ещё {offer.sameNameOffers.length} с тем же названием</small> : null}</span>)}</div></td>
-            <td>{entry.manual ? 'Ручное' : entry.confidence ? `${Math.round(entry.confidence * 100)}%` : 'Не сопоставлено'}</td>
+            <td>{entry.manual ? 'Подтверждено вручную' : entry.offers.length < 2 ? 'Не сопоставлено' : entry.matchMethod === 'alias' ? 'Названия и параметры совпадают' : 'Одинаковое название'}</td>
             <td>{entry.offers.length > 1 && <button className="btn small" onClick={() => splitMatch(entry.offers)} disabled={savingMatch}>Разделить</button>}</td>
           </tr>)}
           {!reviewEntries.length && <tr><td colSpan={5} className="table-empty">Нет предложений с ценой для проверки.</td></tr>}
@@ -313,7 +321,7 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
           <td><b data-tooltip={offer.storeName}>{offer.storeName}</b><small className="matrix-source">{offer.sourceType === 'telegram' ? 'Telegram' : sourceHost(offer.url)}</small></td>
           <td>{offer.role === 'own' ? 'Мой магазин' : 'Конкурент'}</td>
           <td className="matrix-price">{offer.price == null ? 'Нет цены' : formatPrice(offer.price, offer.currency)}</td>
-          <td>{offerIsStale(offer, now) && <small className="stale-price-badge">Устарела</small>}{offer.lastChecked ? new Date(offer.lastChecked).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Нет успешных данных'}</td>
+          <td>{offerIsStale(offer, now) && <small className="stale-price-badge">{offer.missingSince ? 'Не найдено при проверке' : 'Устарела'}</small>}{offer.lastChecked ? new Date(offer.lastChecked).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Нет успешных данных'}</td>
         </tr>)}
         {!filteredOffers.length && <tr><td colSpan={5} className="table-empty">Предложений по этим фильтрам нет.</td></tr>}
       </tbody></table></div>}

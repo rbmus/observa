@@ -8,6 +8,7 @@ const { StoreService } = require(path.join(__dirname, 'services/storeService.cjs
 const { PriceChecker } = require(path.join(__dirname, 'services/priceChecker.cjs'))
 const { Analyzer, cleanComparableName, normalizeMatchName, similarityCore } = require(path.join(__dirname, 'services/analyzer.cjs'))
 const { enrichProduct } = require(path.join(__dirname, 'services/enrichment.cjs'))
+const { explainSuggestion } = require(path.join(__dirname, 'services/matchExplanation.cjs'))
 
 let mainWindow = null
 let storeService = null
@@ -18,6 +19,7 @@ let trayCheckingAll = false
 let isQuitting = false
 let pendingNavigation = null
 let analyticsSummaryCache = null
+let analyticsSummaryCachedAt = 0
 let settingsFilePath = null
 let appSettings = null
 let splashWindow = null
@@ -142,7 +144,10 @@ function invalidateAnalytics() {
 }
 
 function getAnalyticsSummary() {
-  if (!analyticsSummaryCache) analyticsSummaryCache = analyzer.buildSummary(storeService.getAll())
+  if (!analyticsSummaryCache || Date.now() - analyticsSummaryCachedAt >= 60_000) {
+    analyticsSummaryCache = analyzer.buildSummary(storeService.getAll())
+    analyticsSummaryCachedAt = Date.now()
+  }
   return analyticsSummaryCache
 }
 
@@ -277,7 +282,8 @@ function parseSetupConfig(value) {
     throw new Error('Файл не является совместимой конфигурацией OBSERVA')
   }
   if (!Array.isArray(value.sources) || value.sources.length > 500) throw new Error('В файле должно быть не более 500 источников')
-  return { format: SETUP_FORMAT, version: SETUP_VERSION, sources: value.sources.map(normalizeSetupSource) }
+  const settings = value.settings && typeof value.settings === 'object' && !Array.isArray(value.settings) ? normalizeSettings(value.settings) : null
+  return { format: SETUP_FORMAT, version: SETUP_VERSION, sources: value.sources.map(normalizeSetupSource), settings }
 }
 
 function setupSourceKey(source) {
@@ -521,7 +527,8 @@ ipcMain.handle('sources:exportSetup', async () => {
     filters: [{ name: 'Конфигурация OBSERVA', extensions: ['json'] }]
   })
   if (result.canceled || !result.filePath) return { saved: false, count: 0 }
-  const config = { format: SETUP_FORMAT, version: SETUP_VERSION, exportedAt: new Date().toISOString(), sources }
+  const { ownStoreFavicon, ...settings } = appSettings
+  const config = { format: SETUP_FORMAT, version: SETUP_VERSION, exportedAt: new Date().toISOString(), sources, settings }
   await fs.promises.writeFile(result.filePath, JSON.stringify(config, null, 2), 'utf8')
   return { saved: true, count: sources.length }
 })
@@ -540,11 +547,11 @@ ipcMain.handle('sources:readSetup', async () => {
   try { parsed = JSON.parse(await fs.promises.readFile(filePath, 'utf8')) }
   catch { throw new Error('Не удалось прочитать JSON. Проверьте файл настроек.') }
   const config = parseSetupConfig(parsed)
-  return { fileName: path.basename(filePath), ...previewSetupImport(config) }
+  return { fileName: path.basename(filePath), ...previewSetupImport(config), settings: config.settings }
 })
 
-ipcMain.handle('sources:applySetup', (_, incoming) => {
-  const config = parseSetupConfig({ format: SETUP_FORMAT, version: SETUP_VERSION, sources: incoming })
+ipcMain.handle('sources:applySetup', (_, incoming, settings) => {
+  const config = parseSetupConfig({ format: SETUP_FORMAT, version: SETUP_VERSION, sources: incoming, settings })
   const plan = previewSetupImport(config)
   let addedCount = 0
   let updatedCount = 0
@@ -563,6 +570,10 @@ ipcMain.handle('sources:applySetup', (_, incoming) => {
       storeService.add(source)
       addedCount++
     }
+  }
+  if (config.settings) {
+    const { ownStoreFavicon, ...portableSettings } = config.settings
+    saveSettings(portableSettings)
   }
   invalidateAnalytics()
   return { addedCount, updatedCount }
@@ -635,7 +646,7 @@ ipcMain.handle('window:close', () => mainWindow?.close())
 ipcMain.handle('settings:get', () => appSettings)
 ipcMain.handle('settings:update', (_, patch) => {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Некорректные настройки')
-  const allowed = ['autoStartMonitoring', 'closeToTray', 'launchAtLogin', 'startMinimized', 'defaultCheckIntervalMin', 'maxConcurrentChecks', 'ownStoreFavicon']
+  const allowed = ['autoStartMonitoring', 'closeToTray', 'launchAtLogin', 'startMinimized', 'defaultCheckIntervalMin', 'maxConcurrentChecks', 'notifyPriceChanges', 'ownStoreFavicon']
   const safePatch = Object.fromEntries(Object.entries(patch).filter(([key]) => allowed.includes(key)))
   return saveSettings(safePatch)
 })
@@ -664,6 +675,8 @@ ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
     url: offer.url || null,
     imageUrl: offer.imageUrl || imageByRef.get(`${offer.storeId}|${offer.productId}`) || null,
     category: offer.category || 'general',
+    stale: Boolean(offer.stale),
+    missingSince: offer.missingSince || null,
     history: storeService.getHistory(offer.storeId, offer.productId).slice(-300)
   })
   // Мягкое сопоставление по всем известным предложениям: длительности и
@@ -676,14 +689,18 @@ ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
   const isSeparatedFromTarget = offer => separatedPairKeys.has(JSON.stringify([ref, `${offer.storeId}|${offer.productId}`].sort()))
   const keywordOffers = target.key
     ? summary.allOffers
-        .filter(offer => !(offer.storeId === storeId && offer.productId === productId) && offer.price != null && !isSeparatedFromTarget(offer))
+        .filter(offer => !(offer.storeId === storeId && offer.productId === productId) && offer.price != null && offer.currency.toUpperCase() === String(product.currency || 'RUB').toUpperCase() && !isSeparatedFromTarget(offer))
         .map(offer => ({ offer, match: normalizeMatchName(cleanComparableName(offer.productName)) }))
         .filter(({ match }) => match.key && similarityCore(target, match) >= 0.5)
-        .map(({ offer }) => toOffer(offer))
+        .map(({ offer, match }) => ({ ...toOffer(offer), matchName: match }))
     : []
 
   const byPrice = (a, b) => (a.price ?? Infinity) - (b.price ?? Infinity)
   const row = summary.priceMatrix.find(r => r.offers.some(offer => `${offer.storeId}|${offer.productId}` === ref))
+  const decorateSuggestion = offer => {
+    const { matchName, ...rest } = offer
+    return { ...rest, matchReason: explainSuggestion(offer, target, row, summary.priceMatrix) }
+  }
   if (row) {
     // Union of the strict comparison group and keyword matches from other groups.
     const selfOffer = {
@@ -696,15 +713,15 @@ ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
       history: storeService.getHistory(storeId, product.id).slice(-300)
     }
     const merged = new Map()
-    for (const offer of [...row.offers.map(toOffer), ...keywordOffers, toOffer(selfOffer)]) {
+    for (const offer of [...row.offers.map(toOffer), toOffer(selfOffer)]) {
       merged.set(`${offer.storeId}|${offer.productId}`, offer)
     }
-    return { productName: row.productName, currency: row.currency, offers: [...merged.values()].sort(byPrice) }
+    return { productName: row.productName, currency: row.currency, offers: [...merged.values()].sort(byPrice), suggestions: keywordOffers.filter(offer => !merged.has(`${offer.storeId}|${offer.productId}`)).map(decorateSuggestion).sort(byPrice) }
   }
 
   // The product never reached the comparison matrix (no price or singleton
   // competitor) — keyword matches are the answer.
-  return { productName: product.name, currency: product.currency || 'RUB', offers: keywordOffers.sort(byPrice) }
+  return { productName: product.name, currency: product.currency || 'RUB', offers: [], suggestions: keywordOffers.map(decorateSuggestion).sort(byPrice) }
 })
 ipcMain.handle('analytics:priceDynamics', (_, storeId, productId) =>
   storeService.getHistory(storeId, productId))

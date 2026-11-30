@@ -248,6 +248,7 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
         <span className="stat-sep">·</span>
         <span>обновлено {timeAgo(store.lastSuccessCheck || (store.status === 'ok' ? store.lastCheck : null))}</span>
       </div>
+      {Boolean(store.missingProductsCount) && <div className="source-card-error">При последней проверке не найдены {store.missingProductsCount} позиций. Они сохранены вместе с историей и исключены из сравнения.</div>}
 
       {/* Результаты сканирования */}
       {scanResult && (
@@ -321,7 +322,7 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
                 <div className="product-name" data-tooltip={p.name}>{p.name}</div>
                 <div className="product-price">{formatPrice(p.price, p.currency)}</div>
                 <div className="product-meta">
-                  <span>{timeAgo(p.lastChecked)}</span>
+                  <span>{p.missingSince ? 'Не найдено при проверке' : timeAgo(p.lastChecked)}</span>
                   <button className="btn small" aria-label={`Редактировать ${p.name}`} data-tooltip="Редактировать товар" onClick={e => { e.stopPropagation(); openProductEditor(p) }}><Icon name="pencil" size={12} /></button>
                   <button
                     className="btn small danger"
@@ -362,7 +363,7 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
                     )}
                   </td>
                   <td className="matrix-price">{formatPrice(p.price, p.currency)}</td>
-                  <td className="monitor-cell-muted">{timeAgo(p.lastChecked)}</td>
+                  <td className="monitor-cell-muted">{p.missingSince ? 'Не найдено при проверке' : timeAgo(p.lastChecked)}</td>
                   <td className="monitor-cell-muted">{formatDate(p.createdAt)}</td>
                   <td>
                     <div className="product-actions">

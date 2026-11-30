@@ -38,7 +38,9 @@ export default function Dashboard({ onOpenStore, onOpenSimilar, onNavigate }: Pr
     }
     const unsubscribeMonitor = window.observa.onMonitorEvent(scheduleRefresh)
     const unsubscribeData = window.observa.onDataChanged(scheduleRefresh)
+    const clock = window.setInterval(scheduleRefresh, 60_000)
     return () => {
+      window.clearInterval(clock)
       window.clearTimeout(timer)
       unsubscribeMonitor()
       unsubscribeData()

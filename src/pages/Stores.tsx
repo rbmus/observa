@@ -201,7 +201,7 @@ export default function Stores({ onOpenStore }: Props) {
     setSetupError('')
     try {
       const items: SourceSetupItem[] = importPreview.sources.map(({ action: _action, ...source }) => source)
-      const result = await window.observa.sourcesApplySetup(items)
+      const result = await window.observa.sourcesApplySetup(items, importPreview.settings)
       setImportPreview(null)
       setSetupMessage(`Готово: добавлено ${result.addedCount}, обновлено ${result.updatedCount}.`)
       refresh()
@@ -319,6 +319,7 @@ export default function Stores({ onOpenStore }: Props) {
               <div><span>Последнее успешное обновление</span><b>{timeAgo(s.lastSuccessCheck || (s.status === 'ok' ? s.lastCheck : null))}</b></div>
             </div>
             {s.lastError && <div className="source-card-error">{s.lastError}</div>}
+            {!!s.missingProductsCount && <div className="source-card-error">Не найдено при проверке: {s.missingProductsCount}. История сохранена.</div>}
             <div className="source-card-footer"><Checkbox checked={s.enabled} onChange={enabled => toggleEnabled(s, enabled)} label="В мониторинге" /><button className="text-button" onClick={() => onOpenStore(s.id)}>Открыть источник</button></div>
           </article>)}
           {visibleStores.length === 0 && <div className="table-empty source-empty">{stores.length ? 'По этим фильтрам источники не найдены.' : 'Список источников пуст.'}</div>}
@@ -409,6 +410,7 @@ export default function Stores({ onOpenStore }: Props) {
             <h3>Загрузка настроек</h3>
             <div className="setup-import-file">{importPreview.fileName}</div>
             <p className="setup-import-summary">Будет добавлено <b>{importPreview.addedCount}</b> и обновлено <b>{importPreview.updatedCount}</b> источников. У совпавших источников сохранятся собранные товары и история цен.</p>
+            {importPreview.settings && <p className="setup-import-note">Общие настройки запуска, мониторинга и уведомлений будут заменены настройками из файла.</p>}
             <div className="setup-import-list">
               {importPreview.sources.slice(0, 8).map((source, index) => <div className="setup-import-row" key={`${source.url}-${index}`}>
                 <span><b>{source.name}</b><small>{source.url}</small></span>

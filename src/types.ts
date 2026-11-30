@@ -7,6 +7,7 @@ export interface Product {
   currency: string
   imageUrl: string | null
   sourceKey?: string | null
+  missingSince?: string | null
   category: string
   lastChecked: string | null
   createdAt: string
@@ -25,6 +26,7 @@ export interface Store {
   products: Product[]
   lastCheck: string | null
   lastSuccessCheck?: string | null
+  missingProductsCount?: number
   status: 'idle' | 'checking' | 'ok' | 'error'
   lastError: string | null
   pageTitle?: string
@@ -48,6 +50,7 @@ export interface SourceSetupPreview {
   sources: (SourceSetupItem & { action: 'add' | 'update' })[]
   addedCount: number
   updatedCount: number
+  settings?: AppSettings | null
 }
 
 export interface PricePoint {
@@ -156,14 +159,17 @@ export interface PriceOffer {
   lastChecked: string | null
   lastSuccessCheck?: string | null
   stale?: boolean
+  missingSince?: string | null
   staleAfterMs?: number
   manualFields?: { name?: boolean; price?: boolean; url?: boolean }
   sameNameOffers?: string[]
+  autoMatched?: boolean
   url: string
 }
 
 export interface MarketOffer extends Omit<PriceOffer, 'price'> {
   price: number | null
+  matchReason?: string
   imageUrl: string | null
   category: string
   history?: PricePoint[]
@@ -175,6 +181,7 @@ export interface PriceMatrixRow {
   matchedNames: string[]
   matchConfidence: number
   manual?: boolean
+  matchMethod?: 'manual' | 'alias' | 'exact'
   offers: PriceOffer[]
   ownOffers: PriceOffer[]
   bestCompetitor: PriceOffer | null
@@ -186,6 +193,7 @@ export interface SimilarProductsResult {
   productName: string
   currency: string
   offers: MarketOffer[]
+  suggestions?: MarketOffer[]
 }
 
 export interface MatchSuggestionOffer {
@@ -254,7 +262,7 @@ declare global {
       storesUpdateProduct: (storeId: string, productId: string, patch: Partial<Product>) => Promise<Product | null>
       sourcesExportSetup: () => Promise<{ saved: boolean; count: number }>
       sourcesReadSetup: () => Promise<SourceSetupPreview | null>
-      sourcesApplySetup: (sources: SourceSetupItem[]) => Promise<{ addedCount: number; updatedCount: number }>
+      sourcesApplySetup: (sources: SourceSetupItem[], settings?: AppSettings | null) => Promise<{ addedCount: number; updatedCount: number }>
       monitorStatus: () => Promise<MonitorStatus>
       monitorStartAtLogin: () => Promise<boolean>
       monitorSetStartAtLogin: (enabled: boolean) => Promise<boolean>

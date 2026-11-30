@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('observa', {
   storesUpdateProduct: (storeId, productId, patch) => ipcRenderer.invoke('stores:updateProduct', storeId, productId, patch),
   sourcesExportSetup: () => ipcRenderer.invoke('sources:exportSetup'),
   sourcesReadSetup: () => ipcRenderer.invoke('sources:readSetup'),
-  sourcesApplySetup: (sources) => ipcRenderer.invoke('sources:applySetup', sources),
+  sourcesApplySetup: (sources, settings) => ipcRenderer.invoke('sources:applySetup', sources, settings),
 
   // monitor
   monitorStatus: () => ipcRenderer.invoke('monitor:status'),
