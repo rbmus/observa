@@ -4,6 +4,7 @@ import { formatPrice, formatDate, timeAgo } from '../utils/format'
 import { Icon } from '../components/icons'
 import Loader from '../components/Loader'
 import Checkbox from '../components/Checkbox'
+import CheckChanges, { MissingProducts } from '../components/CheckChanges'
 import FeedbackModal from '../components/FeedbackModal'
 import ProductImage from '../components/ProductImage'
 import { useEscapeKey } from '../utils/useEscapeKey'
@@ -164,7 +165,7 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
     setSavingSettings(true)
     try {
       const updated = await window.observa.storesUpdate(storeId, patch)
-      if (updated) setStore(updated)
+      if (updated) refresh()
     } finally { setSavingSettings(false) }
   }
 
@@ -248,7 +249,41 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
         <span className="stat-sep">·</span>
         <span>обновлено {timeAgo(store.lastSuccessCheck || (store.status === 'ok' ? store.lastCheck : null))}</span>
       </div>
-      {Boolean(store.missingProductsCount) && <div className="source-card-error">При последней проверке не найдены {store.missingProductsCount} позиций. Они сохранены вместе с историей и исключены из сравнения.</div>}
+      <MissingProducts products={products} />
+
+      <details className="store-check-history dashboard-panel" key={storeId}>
+        <summary>Журнал проверок</summary>
+        <div className="store-check-history-body">
+          <div className="store-check-history-meta">
+            <span>Последняя успешная проверка <b>{formatDate(store.lastSuccessCheck || (store.status === 'ok' ? store.lastCheck : null))}</b></span>
+            <span>{store.retryAt && store.automaticChecks ? 'Автоповтор после ошибки' : 'Следующая автопроверка'} <b>{
+              !store.enabled ? 'Источник выключен' : !store.automaticChecks ? 'Мониторинг остановлен'
+                : store.status === 'checking' ? 'Проверка идёт'
+                  : store.nextCheckAt && Date.parse(store.nextCheckAt) > Date.now() ? formatDate(store.nextCheckAt) : 'При ближайшем тике'
+            }</b></span>
+          </div>
+          {store.lastError && <p className="source-card-error">{store.lastError}</p>}
+          {store.checkHistory?.length ? (
+            <table>
+              <thead><tr><th>Время</th><th>Результат</th><th>Подробности</th></tr></thead>
+              <tbody>
+                {store.checkHistory.map((check, index) => (
+                  <tr key={`${check.checkedAt}-${index}`}>
+                    <td>{formatDate(check.checkedAt)}</td>
+                    <td>{check.status === 'ok' ? 'Успешно' : 'Ошибка'}</td>
+                    <td>{check.status === 'ok' ? (
+                      <>
+                        Найдено позиций: {check.productsFound}
+                        <CheckChanges changes={check.changes} />
+                      </>
+                    ) : check.error}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="muted-small">Новые результаты проверок будут появляться здесь.</p>}
+        </div>
+      </details>
 
       {/* Результаты сканирования */}
       {scanResult && (

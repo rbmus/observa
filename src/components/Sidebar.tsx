@@ -46,13 +46,11 @@ export default function Sidebar({ page, onNavigate, onOpenStore }: Props) {
     }
     refresh()
     const unsubscribeData = window.observa.onDataChanged(scheduleRefresh)
-    const unsubscribeMonitor = window.observa.onMonitorEvent(scheduleRefresh)
     const clock = window.setInterval(scheduleRefresh, 60_000)
     return () => {
       window.clearInterval(clock)
       window.clearTimeout(timer)
       unsubscribeData()
-      unsubscribeMonitor()
     }
   }, [])
 

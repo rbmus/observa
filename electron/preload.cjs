@@ -1,5 +1,18 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+let pendingAnalyticsSummary = null
+ipcRenderer.on('app:data-changed', () => { pendingAnalyticsSummary = null })
+
+function getAnalyticsSummary() {
+  if (!pendingAnalyticsSummary) {
+    const request = ipcRenderer.invoke('analytics:summary').finally(() => {
+      if (pendingAnalyticsSummary === request) pendingAnalyticsSummary = null
+    })
+    pendingAnalyticsSummary = request
+  }
+  return pendingAnalyticsSummary
+}
+
 contextBridge.exposeInMainWorld('observa', {
   platform: process.platform,
   settingsGet: () => ipcRenderer.invoke('settings:get'),
@@ -66,7 +79,7 @@ contextBridge.exposeInMainWorld('observa', {
   },
 
   // analytics
-  analyticsSummary: () => ipcRenderer.invoke('analytics:summary'),
+  analyticsSummary: getAnalyticsSummary,
   analyticsSimilarProducts: (storeId, productId) => ipcRenderer.invoke('analytics:similarProducts', storeId, productId),
   analyticsPriceDynamics: (storeId, productId) => ipcRenderer.invoke('analytics:priceDynamics', storeId, productId),
   analyticsSaveMatch: (refs, label) => ipcRenderer.invoke('analytics:saveMatch', refs, label),

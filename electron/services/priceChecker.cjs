@@ -1,5 +1,8 @@
 const { fetchAndParse } = require('./fetcher.cjs')
 const { fetchTelegramChannel } = require('./telegramFetcher.cjs')
+const { isTemporaryCheckError, nextCheckAt, getRetryAt } = require('./monitorRetry.cjs')
+
+const MAX_CHECK_HISTORY = 30
 
 /**
  * Движок мониторинга: 24/7 проверка цен с настраиваемым интервалом.
@@ -52,9 +55,7 @@ class PriceChecker {
 
     const stores = this.storeService.getAll().filter(s => s.enabled)
     for (const store of stores) {
-      const intervalMs = (store.checkIntervalMin || 60) * 60 * 1000
-      const lastCheck = store.lastCheck ? new Date(store.lastCheck).getTime() : 0
-      if (Date.now() - lastCheck >= intervalMs) {
+      if (Date.now() >= nextCheckAt(store)) {
         this.checkStore(store.id).catch(e => console.error(`[OBSERVA] checkStore ${store.id}:`, e.message))
       }
     }
@@ -70,9 +71,9 @@ class PriceChecker {
 
     const promise = new Promise((resolve, reject) => {
       this.checkQueue.push({ storeId, resolve, reject })
-      this._pumpQueue()
     })
     this.inFlightChecks.set(storeId, promise)
+    this._pumpQueue()
     return promise
   }
 
@@ -95,7 +96,8 @@ class PriceChecker {
   async _performCheck(storeId) {
     const store = this.storeService.getById(storeId)
     if (!store) return { ok: false, error: 'store not found' }
-    this.storeService.update(storeId, { status: 'checking' })
+    const lastSuccessCheck = store.lastSuccessCheck || (store.status === 'ok' ? store.lastCheck : null)
+    this.storeService.update(storeId, { status: 'checking', lastSuccessCheck })
     this.emit('store:checking', { storeId })
 
     try {
@@ -133,6 +135,9 @@ class PriceChecker {
 
       let added = 0, updated = 0
       const matchedProductIds = new Set()
+      const addedProducts = []
+      const returnedProducts = []
+      const priceChanges = new Map()
       for (const parsed of result.products) {
         const key = parsed.sourceKey ? `source:${parsed.sourceKey}` : `name:${parsed.name.toLowerCase()}`
         // Match a product-specific URL too, so a better title from structured
@@ -141,9 +146,16 @@ class PriceChecker {
         const existing = existingByName.get(key) || (urlKey && parsedUrlCounts.get(urlKey) === 1 && existingByUrl.get(urlKey))
         if (existing) {
           matchedProductIds.add(existing.id)
+          const name = existing.manualFields?.name ? existing.name : parsed.name || existing.name
+          const wasMissing = Boolean(existing.missingSince)
           const oldPrice = existing.price
           if (oldPrice !== parsed.price && !existing.manualFields?.price) {
             this.storeService.recordPrice(storeId, existing.id, parsed.price, parsed.currency, { save: false })
+            const firstChange = priceChanges.get(existing.id)
+            priceChanges.set(existing.id, {
+              id: existing.id, name, oldPrice: firstChange ? firstChange.oldPrice : oldPrice,
+              newPrice: parsed.price, currency: parsed.currency
+            })
             this.emit('price:changed', {
               storeId,
               productId: existing.id,
@@ -161,6 +173,7 @@ class PriceChecker {
           if (parsed.name && !existing.manualFields?.name) existing.name = parsed.name
           existing.lastChecked = now
           existing.missingSince = null
+          if (wasMissing) returnedProducts.push({ id: existing.id, name, price: existing.price, currency: existing.currency })
           if (parsed.url) existing.sourceUrl = parsed.url
           if (parsed.imageUrl) existing.imageUrl = parsed.imageUrl
           if (parsed.description) existing.description = parsed.description
@@ -181,6 +194,7 @@ class PriceChecker {
           matchedProductIds.add(product.id)
           product.lastChecked = now
           this.storeService.recordPrice(storeId, product.id, parsed.price, parsed.currency, { save: false })
+          addedProducts.push({ id: product.id, name: product.name, price: product.price, currency: product.currency })
           added++
         }
       }
@@ -188,7 +202,18 @@ class PriceChecker {
       // Missing items can reflect a partial crawl; keep their history and matches.
       const isLocked = product => Boolean(product.manualFields?.name || product.manualFields?.url || product.manualFields?.price)
       const prunable = store.products.filter(product => !isLocked(product) && (product.sourceKey || product.sourceUrl || product.url) && !matchedProductIds.has(product.id))
-      for (const product of prunable) product.missingSince ||= now
+      const missingProducts = []
+      for (const product of prunable) {
+        if (product.missingSince) continue
+        product.missingSince = now
+        missingProducts.push({ id: product.id, name: product.name, price: product.price, currency: product.currency })
+      }
+      const changes = {
+        added: addedProducts,
+        missing: missingProducts,
+        returned: returnedProducts,
+        prices: [...priceChanges.values()].filter(change => change.oldPrice !== change.newPrice)
+      }
       const removed = 0
 
       this.storeService.update(storeId, {
@@ -196,6 +221,10 @@ class PriceChecker {
         lastCheck: now,
         lastSuccessCheck: now,
         lastError: null,
+        retryAt: null,
+        temporaryFailures: 0,
+        checkHistory: [{ checkedAt: now, status: 'ok', productsFound: result.products.length, changes },
+          ...(store.checkHistory || [])].slice(0, MAX_CHECK_HISTORY),
         pageTitle: result.title,
         missingProductsCount: prunable.length
       })
@@ -214,13 +243,19 @@ class PriceChecker {
       return { ok: true, title: result.title, productsFound: result.products.length, added, updated, removed }
     } catch (err) {
       this.status.totalErrors++
-      const message = err.response
-        ? `HTTP ${err.response.status}`
-        : err.message
+      const message = err.response?.status ? `HTTP ${err.response.status}` : err.message || String(err)
+      const now = Date.now()
+      const checkedAt = new Date(now).toISOString()
+      const temporaryFailures = isTemporaryCheckError(err) ? (store.temporaryFailures || 0) + 1 : 0
+      const retryAt = temporaryFailures ? getRetryAt(store, err, now, temporaryFailures) : null
       this.storeService.update(storeId, {
         status: 'error',
-        lastCheck: new Date().toISOString(),
-        lastError: message
+        lastCheck: checkedAt,
+        lastError: message,
+        retryAt,
+        temporaryFailures,
+        checkHistory: [{ checkedAt, status: 'error', error: message }, ...(store.checkHistory || [])]
+          .slice(0, MAX_CHECK_HISTORY)
       })
       this.emit('store:error', { storeId, error: message })
       return { ok: false, error: message }
@@ -231,7 +266,10 @@ class PriceChecker {
    *  запросы к сайтам завершатся сами — прервать HTTP-запрос нельзя. */
   cancelPending() {
     const jobs = this.checkQueue.splice(0)
-    for (const job of jobs) job.resolve({ ok: false, cancelled: true })
+    for (const job of jobs) {
+      this.inFlightChecks.delete(job.storeId)
+      job.resolve({ ok: false, cancelled: true })
+    }
     return jobs.length
   }
 

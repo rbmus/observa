@@ -200,11 +200,15 @@ class Analyzer {
   }
 
   buildSummary(stores) {
-    const totalProducts = stores.reduce((acc, s) => acc + s.products.length, 0)
-    const enabledStores = stores.filter(s => s.enabled).length
+    // Sources with monitoring disabled are excluded from all calculations —
+    // offers, comparisons, stats and change tracking — they only remain in
+    // storesStatus so the store list itself stays complete.
+    const activeStores = stores.filter(s => s.enabled !== false)
+    const totalProducts = activeStores.reduce((acc, s) => acc + s.products.length, 0)
+    const enabledStores = activeStores.length
 
     const allItems = []
-    for (const store of stores) {
+    for (const store of activeStores) {
       for (const p of store.products) {
         allItems.push({ store, product: p })
       }
@@ -240,7 +244,7 @@ class Analyzer {
 
     const priceChanges = []
     const recentPriceChanges = []
-    for (const store of stores) {
+    for (const store of activeStores) {
       for (const p of store.products) {
         if (INVALID_PRODUCT_NAME.test(String(p.name || '').trim())) continue
         const history = this.storeService

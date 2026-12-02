@@ -1,5 +1,6 @@
 const axios = require('axios')
 const cheerio = require('cheerio')
+const { isTemporaryCheckError } = require('./monitorRetry.cjs')
 
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -100,7 +101,11 @@ function parseStructuredData($, baseUrl) {
         ...offer,
         name: offer.name || inherited.name,
         url: normalizeUrl(offer.url || node.url, baseUrl) || inherited.url,
-        imageUrl: readImage(offer.imageUrl, baseUrl) || inherited.imageUrl
+        imageUrl: readImage(offer.imageUrl, baseUrl) || inherited.imageUrl,
+        // Category pages often emit one Product + AggregateOffer for the whole
+        // section ("Аксессуары Apple — от 179 ₽"). That is a price range, not a
+        // sellable SKU — tag it so real catalog cards can take precedence.
+        aggregate: types.includes('aggregateoffer') || undefined
       })
     } else {
       const isCatalogItem = types.some(item => ['product', 'service', 'individualproduct', 'productmodel', 'softwareapplication', 'mobileapplication', 'creativework'].includes(item))
@@ -179,7 +184,7 @@ function titleFromScope($, $scope) {
     const $node = $scope.find(selector).addBack(selector).first()
     if (!$node.length) continue
     const name = cleanName($node.attr('content') || $node.attr('data-product-name') || $node.attr('title') || $node.attr('alt') || $node.text())
-    if (name.length >= 3 && !parsePriceText(name).length && !/^(?:купить|подробнее|в корзину|заказать)$/i.test(name)) return name
+    if (name.length >= 3 && !parsePriceText(name).length && !/корзин|добавить|купить|подробнее|заказать|в избранное|в сравнение|отзыв|share|поделиться/i.test(name)) return name
   }
   return ''
 }
@@ -456,7 +461,10 @@ async function fetchPublicPricingCatalog(url) {
   try {
     const res = await axios.get(`${origin}/api/v1/public-pricing`, { headers: HEADERS, timeout: 12000, maxRedirects: 3, validateStatus: s => s >= 200 && s < 400 })
     pricing = res.data
-  } catch { return null }
+  } catch (error) {
+    if (error.response?.status === 429) throw error
+    return null
+  }
   if (!pricing || typeof pricing !== 'object' || !Number.isFinite(Number(pricing.baseUnitPriceMinor)) || Number(pricing.baseUnitPriceMinor) <= 0) return null
 
   const currency = normalizeCurrency(pricing.currency || 'RUB')
@@ -597,12 +605,19 @@ function parseHtmlToProducts(html, pageUrl) {
   }
   const pricedExtras = [...catalogItems, ...embeddedItems].filter(item => item.price != null)
 
-  // A complete structured catalog is authoritative. Merging in every visible
+  // A substantial structured catalog is authoritative. Merging in every visible
   // currency mention would otherwise turn FAQ/support copy into fake products.
+  // Aggregate/category-level offers don't count: a single "from 179 ₽" range
+  // must not suppress hundreds of real product cards.
+  const realStructured = structured.filter(item => !item.aggregate)
+  const fallbackPool = [...microdata, ...cards, ...tiers]
+  const structuredAuthoritative = realStructured.length > 0 && realStructured.length >= Math.max(3, fallbackPool.length / 2)
   let products = dedupe([
-    ...(structured.length ? structured : [...microdata, ...cards, ...tiers]),
+    ...(structuredAuthoritative ? realStructured : [...realStructured, ...fallbackPool]),
     ...pricedExtras
   ])
+  // Last resort: only aggregate offers were published — a price range beats nothing.
+  if (!products.length) products = dedupe([...structured, ...pricedExtras])
 
   // Product detail pages sometimes publish only Open Graph / standard meta tags.
   if (!products.length) {
@@ -625,6 +640,20 @@ function parseHtmlToProducts(html, pageUrl) {
     }
   }
   return { title, products, $ }
+}
+
+/** Debug helper: returns intermediate extraction stages for a page. */
+function debugParseStages(html, pageUrl) {
+  const $ = cheerio.load(html)
+  $('script, style, noscript, svg, template').remove()
+  return {
+    structured: parseStructuredData($, pageUrl),
+    microdata: extractMicrodata($, pageUrl),
+    cards: extractCatalogCards($, pageUrl),
+    tiers: extractPriceTiers($, pageUrl),
+    catalogItems: extractCatalogItems($, pageUrl),
+    embeddedItems: extractEmbeddedJsonItems(html, pageUrl)
+  }
 }
 
 async function fetchStaticPage(url) {
@@ -692,7 +721,8 @@ async function renderPage(url) {
 
 const MIN_PRODUCTS_TO_SKIP_RENDER = 8
 const MAX_RENDERED_PAGES = 8
-const MAX_CRAWL_PAGES = 16
+const MAX_CRAWL_PAGES = 48
+const MAX_CRAWL_QUEUE = 400
 const CRAWL_CONCURRENCY = 3
 const MAX_DETAIL_PAGES = 12
 const MAX_PRODUCTS = 1000
@@ -701,6 +731,9 @@ const SKIP_HREF = /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|pdf|zip|rar|xml|json)(
 const CATALOG_HINT = /catalog|category|katalog|apps?\b|tovar|goods|shop|product|service|uslugi|price|pricing|offer|plan|tarif|collection|games?|igry|popular/i
 const CATALOG_TEXT = /каталог|все\s+товар|прайс|тариф|приложен|игр|товар|услуг|подписк|популярн|купить|цены|следующ|далее|›|»/i
 const PAGE_HINT = /[?&](?:page|p|offset)=\d+|\/page[s]?\/\d+/i
+// Detail/product pages yield a single item each — they rank below catalog
+// sections when a sitemap lists thousands of them (biggeek.ru: 6550 vs 687).
+const DETAIL_HINT = /\/(?:products?|goods|items?|offers?|p)\/[^/?#]+\/?$/i
 const CARD_SELECTOR = '[class*="card" i],[class*="product" i],[class*="item" i],[class*="app" i],[class*="goods" i],[class*="offer" i],[class*="tile" i],[class*="thumb" i]'
 
 function sameOriginLink($, el, pageUrl, base) {
@@ -722,6 +755,8 @@ function discoverCatalogLinks($, pageUrl) {
     const { href, parsed } = link
     const path = parsed.pathname.replace(/\/+$/, '') || '/'
     if (path === pagePath && !parsed.search) return
+    // Sort/order params return the same catalog — crawling them wastes budget.
+    if (!PAGE_HINT.test(href) && /[?&](?:sort|order|ordering|sortby)=/i.test(href)) return
     const text = cleanName($(el).text())
     const rel = String($(el).attr('rel') || '')
     let score = 0
@@ -729,14 +764,19 @@ function discoverCatalogLinks($, pageUrl) {
     if (CATALOG_HINT.test(path)) score += 3
     if (CATALOG_TEXT.test(text)) score += 2
     if (path.split('/').filter(Boolean).length <= 2) score += 1
+    if (DETAIL_HINT.test(path)) score -= 3 // detail pages: one product each
     if (parsed.search && !PAGE_HINT.test(href)) score -= 1
+    // Deep pagination sinks below unexplored sections: page 2–3 of every
+    // category beats page 10 of one giant catalog.
+    const pageMatch = href.match(/[?&](?:page|p|offset)=(\d+)|\/pages?\/(\d+)/i)
+    if (pageMatch) score -= Math.min(Number(pageMatch[1] || pageMatch[2]) - 1, 6) * 2
     if (!score) return
     // Pagination links share a path — keep the query in the dedupe key for them.
     const key = PAGE_HINT.test(href) ? `${parsed.origin}${path}${parsed.search}` : `${parsed.origin}${path}`
     const url = `${parsed.origin}${path}${parsed.search}`
     if (!scored.has(key) || scored.get(key).score < score) scored.set(key, { url, score })
   })
-  return [...scored.values()].sort((a, b) => b.score - a.score).map(item => item.url)
+  return [...scored.values()].sort((a, b) => b.score - a.score)
 }
 
 /** Anchors inside product-card containers point at detail pages — those often
@@ -805,12 +845,13 @@ async function fetchSitemapLinks(origin) {
     let score = 0
     if (CATALOG_HINT.test(path)) score += 3
     if (PAGE_HINT.test(parsed.href)) score += 2
+    if (DETAIL_HINT.test(path)) score -= 3 // detail pages rank below catalog sections
     if (parsed.search) score -= 1
-    if (!score) continue
+    if (score <= 0) continue
     const key = PAGE_HINT.test(parsed.href) ? parsed.href : `${parsed.origin}${path.replace(/\/+$/, '') || '/'}`
     if (!scored.has(key) || scored.get(key).score < score) scored.set(key, { url: parsed.href, score })
   }
-  return [...scored.values()].sort((a, b) => b.score - a.score).map(item => item.url)
+  return [...scored.values()].sort((a, b) => b.score - a.score)
 }
 
 function mergeProducts(into, items, pageUrl) {
@@ -826,6 +867,50 @@ function mergeProducts(into, items, pageUrl) {
 /** Fetches a public catalog page. Structured commerce metadata is preferred over visual heuristics.
  * Falls back to a JS-rendered DOM and same-domain catalog crawling when the
  * static HTML exposes too few products. */
+/** icity-store.ru is a Nuxt SPA: SSR HTML contains only skeleton cards, the
+ * real catalog lives in a public JSON API at api.icity-store.ru/products.
+ * Each product groups color-models; category.title is the SKU-level name
+ * ("iPhone 13 128GB"), model.price the current price. */
+async function fetchIcityCatalog(url) {
+  let host
+  try { host = new URL(url).hostname } catch { return null }
+  if (!/(^|\.)icity-store\.ru$/i.test(host)) return null
+  const API = 'https://api.icity-store.ru'
+  const SITE = 'https://icity-store.ru'
+  try {
+    const res = await axios.get(`${API}/products`, { headers: HEADERS, timeout: 25000, maxRedirects: 3, validateStatus: s => s >= 200 && s < 400 })
+    const catalog = Array.isArray(res.data) ? res.data : (res.data?.products || res.data?.items || [])
+    if (!Array.isArray(catalog) || !catalog.length) return null
+    const products = []
+    const seen = new Set()
+    for (const item of catalog.slice(0, 800)) {
+      const name = cleanName(item.category?.title || item.title)
+      if (!name) continue
+      for (const model of item.models || []) {
+        const price = parsePriceValue(model.price ?? model.cardPrice)
+        if (price == null) continue
+        const key = `${name.toLowerCase()}|${price}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const imagePath = model.images?.[0]?.path
+        products.push({
+          name,
+          price,
+          currency: 'RUB',
+          url: normalizeUrl(`/product/${item.chpu || model.chpu}`, SITE),
+          imageUrl: imagePath ? normalizeUrl(imagePath, API) : null,
+          sourceKey: `icity:${item.id}:${model.id}`
+        })
+      }
+    }
+    if (!products.length) return null
+    return { url, title: 'Айсити', fetchedAt: new Date().toISOString(), products: products.slice(0, MAX_PRODUCTS) }
+  } catch (error) {
+    if (error.response?.status === 429) throw error
+    return null
+  }
+}
+
 async function fetchAndParse(url, onProgress) {
   const progress = (phase, extra = {}) => {
     try { onProgress?.({ phase, ...extra }) } catch { /* progress is best-effort */ }
@@ -834,6 +919,8 @@ async function fetchAndParse(url, onProgress) {
   if (magapCatalog) { progress('done', { pages: 1, products: magapCatalog.products.length }); return magapCatalog }
   const pricingCatalog = await fetchPublicPricingCatalog(url)
   if (pricingCatalog) { progress('done', { pages: 1, products: pricingCatalog.products.length }); return pricingCatalog }
+  const icityCatalog = await fetchIcityCatalog(url)
+  if (icityCatalog) { progress('done', { pages: 1, products: icityCatalog.products.length }); return icityCatalog }
 
   let renderedPages = 0
   const maybeRender = async (parsed, finalUrl) => {
@@ -842,7 +929,7 @@ async function fetchAndParse(url, onProgress) {
     try {
       const renderedHtml = await fetchRenderedHTML(finalUrl)
       const rendered = parseHtmlToProducts(renderedHtml, finalUrl)
-      if (rendered.products.length > parsed.products.length) return rendered
+      if (!parsed.$ || rendered.products.length > parsed.products.length) return rendered
     } catch (error) {
       console.error(`[OBSERVA] Рендер страницы не удался (${finalUrl}):`, error.message)
     }
@@ -852,16 +939,18 @@ async function fetchAndParse(url, onProgress) {
   const fetchPage = async pageUrl => {
     let finalUrl = pageUrl
     let html = null
+    let staticError = null
     try {
       const staticPage = await fetchStaticPage(pageUrl)
       finalUrl = staticPage.finalUrl
       html = staticPage.html
     } catch (error) {
-      if (pageUrl !== url) throw error
+      if (pageUrl !== url || isTemporaryCheckError(error)) throw error
       // The main page may still render even when a plain GET fails.
+      staticError = error
     }
-    const parsed = html ? parseHtmlToProducts(html, finalUrl) : { title: '', products: [], $: null }
-    return { ...(await maybeRender(parsed, finalUrl)), finalUrl }
+    const parsed = html ? parseHtmlToProducts(html, finalUrl) : { title: new URL(finalUrl).hostname, products: [], $: null }
+    return { ...(await maybeRender(parsed, finalUrl)), finalUrl, staticError }
   }
 
   const first = await fetchPage(url)
@@ -871,24 +960,28 @@ async function fetchAndParse(url, onProgress) {
   const visited = new Set([first.finalUrl])
   const detailCandidates = first.$ ? discoverDetailLinks(first.$, first.finalUrl) : []
 
-  // Breadth-first crawl: every discovered catalog/pagination link is queued,
-  // scored links first, and each fetched page can contribute new links.
+  // Priority crawl: every discovered catalog/pagination/sitemap link is queued
+  // with a score; each fetched page can contribute new links. Pagination of an
+  // already-visited section outranks unexplored sitemap entries, so big
+  // catalogs get real depth instead of only first pages.
   const queued = new Set()
   const queue = []
-  const enqueue = links => {
+  const enqueue = (links, fallbackScore = 1) => {
     for (const link of links) {
-      if (visited.has(link) || queued.has(link)) continue
-      if (visited.size + queued.size >= MAX_CRAWL_PAGES) continue // +1 for the first page
-      queued.add(link)
-      queue.push(link)
+      const url = typeof link === 'string' ? link : link.url
+      const score = typeof link === 'string' ? fallbackScore : (link.score ?? fallbackScore)
+      if (!url || visited.has(url) || queued.has(url)) continue
+      if (queued.size >= MAX_CRAWL_QUEUE) continue
+      queued.add(url)
+      queue.push({ url, score })
     }
   }
-  enqueue(discoverCatalogLinks(first.$, first.finalUrl))
+  if (first.$) enqueue(discoverCatalogLinks(first.$, first.finalUrl))
   try {
     enqueue(await fetchSitemapLinks(new URL(first.finalUrl).origin))
   } catch { /* sitemap is best-effort */ }
 
-  const fetchInto = async pageUrl => {
+  const fetchInto = async ({ url: pageUrl }) => {
     visited.add(pageUrl)
     try {
       const page = await fetchPage(pageUrl)
@@ -904,9 +997,10 @@ async function fetchAndParse(url, onProgress) {
     }
   }
 
-  while (queue.length && products.length < MAX_PRODUCTS) {
+  while (queue.length && products.length < MAX_PRODUCTS && visited.size < MAX_CRAWL_PAGES) {
+    queue.sort((a, b) => b.score - a.score)
     const batch = queue.splice(0, CRAWL_CONCURRENCY)
-    await Promise.all(batch.map(fetchInto))
+    await Promise.all(batch.map(item => { queued.delete(item.url); return fetchInto(item) }))
     progress('crawl', { pages: visited.size, products: products.length, queue: queue.length })
   }
 
@@ -926,8 +1020,9 @@ async function fetchAndParse(url, onProgress) {
     }))
   }
 
+  if (!products.length && first.staticError) throw first.staticError
   progress('done', { pages: visited.size, products: Math.min(products.length, MAX_PRODUCTS) })
   return { url: first.finalUrl, title, fetchedAt: new Date().toISOString(), products: products.slice(0, MAX_PRODUCTS) }
 }
 
-module.exports = { fetchAndParse, parsePriceValue, parsePriceText, normalizeUrl }
+module.exports = { fetchAndParse, parseHtmlToProducts, debugParseStages, parsePriceValue, parsePriceText, normalizeUrl }

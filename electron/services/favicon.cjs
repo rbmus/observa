@@ -8,7 +8,9 @@ const HEADERS = {
 }
 
 const cache = new Map()
+const pending = new Map()
 const CACHE_TTL = 24 * 60 * 60 * 1000
+const EMPTY_CACHE_TTL = 5 * 60 * 1000
 const MAX_CACHE = 500
 
 function normalizeIconUrl(href, base) {
@@ -46,8 +48,6 @@ function extractIconLinks(html, pageUrl) {
     if (!href) return
     icons.push({ href, score: iconScore($link) })
   })
-  // Manifest may declare additional icons.
-  const manifestHref = normalizeIconUrl($('link[rel="manifest"]').first().attr('href'), pageUrl)
   icons.sort((a, b) => b.score - a.score)
   const seen = new Set()
   return icons.map(i => i.href).filter(href => !seen.has(href) && seen.add(href)).slice(0, 4)
@@ -57,13 +57,32 @@ async function resolveFavicon(url) {
   let parsed
   try { parsed = new URL(url) } catch { return [] }
   if (!['http:', 'https:'].includes(parsed.protocol)) return []
-  const key = parsed.origin
+  parsed.hash = ''
+  const key = parsed.href
   const cached = cache.get(key)
-  if (cached && Date.now() - cached.at < CACHE_TTL) return cached.icons
+  if (cached) {
+    cache.delete(key)
+    if (Date.now() < cached.expiresAt) {
+      cache.set(key, cached)
+      return cached.icons
+    }
+  }
 
+  if (pending.has(key)) return pending.get(key)
+  const request = fetchIcons(parsed.href).then(icons => {
+    if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value)
+    const ttl = icons.length ? CACHE_TTL : EMPTY_CACHE_TTL
+    cache.set(key, { expiresAt: Date.now() + ttl, icons })
+    return icons
+  }).finally(() => pending.delete(key))
+  pending.set(key, request)
+  return request
+}
+
+async function fetchIcons(url) {
   let icons = []
   try {
-    const response = await axios.get(parsed.href, {
+    const response = await axios.get(url, {
       headers: HEADERS,
       timeout: 10000,
       maxRedirects: 5,
@@ -72,15 +91,13 @@ async function resolveFavicon(url) {
       responseType: 'text',
       transformResponse: [data => data]
     })
-    const finalUrl = response.request?.res?.responseUrl || parsed.href
+    const finalUrl = response.request?.res?.responseUrl || url
     const contentType = String(response.headers?.['content-type'] || '')
     if (/text\/html|application\/xhtml/i.test(contentType) && typeof response.data === 'string') {
       icons = extractIconLinks(response.data, finalUrl)
     }
   } catch { /* fall through to defaults */ }
 
-  if (cache.size >= MAX_CACHE) cache.clear()
-  cache.set(key, { at: Date.now(), icons })
   return icons
 }
 

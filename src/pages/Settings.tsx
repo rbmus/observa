@@ -85,11 +85,19 @@ export default function Settings() {
     </section>
 
     <section className="settings-section">
-      <div className="settings-section-heading"><span className="settings-section-icon"><Icon name="alert" size={17} /></span><div><h2>Уведомления</h2><p>Системные уведомления macOS/Windows при событиях мониторинга</p></div></div>
+      <div className="settings-section-heading"><span className="settings-section-icon"><Icon name="alert" size={17} /></span><div><h2>Уведомления</h2><p>Уведомления о результатах проверки источников</p></div></div>
       <div className="dashboard-panel settings-card">
         <label className="settings-row">
-          <span className="settings-row-copy"><b>Уведомлять об изменении цен</b><small>Когда проверка находит новую цену, OBSERVA покажет уведомление. За один прогон источника приходит одна сводка.</small></span>
-          <input className="settings-switch" type="checkbox" checked={settings.notifyPriceChanges} disabled={saving === 'notifyPriceChanges'} onChange={event => update({ notifyPriceChanges: event.target.checked }, 'notifyPriceChanges')} />
+          <span className="settings-row-copy"><b>Системные уведомления мониторинга</b><small>Когда OBSERVA работает в фоне, система покажет одну сводку изменений цен или ошибку проверки.</small></span>
+          <input className="settings-switch" type="checkbox" checked={settings.notifyPriceChanges} disabled={saving !== null} onChange={event => update({ notifyPriceChanges: event.target.checked }, 'notifyPriceChanges')} />
+        </label>
+        <label className="settings-row settings-control-row">
+          <span className="settings-row-copy"><b>Минимальное изменение цены</b><small>Порог для тостов и системных уведомлений. Все изменения сохраняются в истории цен.</small></span>
+          <select className="input" value={settings.priceNotificationThresholdPercent} disabled={saving !== null}
+            onChange={event => update({ priceNotificationThresholdPercent: Number(event.target.value) }, 'priceNotificationThresholdPercent')}>
+            <option value={0}>Любое изменение</option>
+            {[1, 2, 5, 10, 20].map(percent => <option key={percent} value={percent}>От {percent}%</option>)}
+          </select>
         </label>
       </div>
     </section>

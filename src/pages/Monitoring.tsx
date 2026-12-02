@@ -5,6 +5,8 @@ import { Icon } from '../components/icons'
 import Loader from '../components/Loader'
 import ProductImage from '../components/ProductImage'
 import Checkbox from '../components/Checkbox'
+import CheckChanges, { hasCheckChanges, MissingProducts } from '../components/CheckChanges'
+import StoreIcon from '../components/StoreIcon'
 
 type KindFilter = 'all' | 'apps' | 'subscriptions' | 'telegram' | 'giftcards' | 'other'
 type RoleFilter = 'all' | 'own' | 'competitor' | 'telegram'
@@ -35,7 +37,7 @@ const ROLE_LABELS: Record<RoleFilter, string> = {
   telegram: 'Telegram'
 }
 
-export default function Monitoring() {
+export default function Monitoring({ onOpenStore }: { onOpenStore: (id: string) => void }) {
   const [stores, setStores] = useState<Store[]>([])
   const [status, setStatus] = useState<MonitorStatus | null>(null)
   const [checking, setChecking] = useState<string | null>(null)
@@ -61,19 +63,22 @@ export default function Monitoring() {
   useEffect(() => {
     refresh()
     let timer: number | undefined
-    const unsubscribe = window.observa.onMonitorEvent(() => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(refresh, 250)
-    })
     const unsubscribeData = window.observa.onDataChanged(() => {
       window.clearTimeout(timer)
       timer = window.setTimeout(refresh, 150)
     })
     window.observa.monitorStartAtLogin().then(setStartAtLogin)
-    return () => { window.clearTimeout(timer); unsubscribe(); unsubscribeData() }
+    return () => { window.clearTimeout(timer); unsubscribeData() }
   }, [])
 
   const monitoredStores = stores.filter(store => showDisabledStores || store.enabled)
+  const storeUpdates = useMemo(() => stores.flatMap(store => {
+    const latest = store.checkHistory?.find(entry => entry.status === 'ok' && hasCheckChanges(entry.changes))
+    const error = store.lastError
+    const hasMissing = store.products.some(product => product.missingSince)
+    return error || latest || hasMissing ? [{ store, latest, error }] : []
+  }), [stores])
+
   const changeByOffer = useMemo(() => {
     const map = new Map<string, { changePercent: number; lastChangedAt: string }>()
     for (const change of summary?.recentPriceChanges || []) {
@@ -197,6 +202,26 @@ export default function Monitoring() {
         )}
       </div>
 
+      <section className="dashboard-panel monitor-store-updates" aria-labelledby="store-updates-title">
+        <h2 className="section-title" id="store-updates-title">Изменения в магазинах</h2>
+        {storeUpdates.length === 0 && <p className="muted-small">Здесь появятся изменения и ошибки после проверок источников.</p>}
+        {storeUpdates.map(({ store, latest, error }) => (
+          <article className="monitor-store-update" key={store.id}>
+            <div className="monitor-store-update-header">
+              <button type="button" className="monitor-store-update-link" onClick={() => onOpenStore(store.id)}>
+                <StoreIcon url={store.url} name={store.name} customIcon={store.customIcon} />
+                <strong>{store.name}</strong>
+                <span className="monitor-store-update-arrow" aria-hidden="true">→</span>
+              </button>
+              {latest && <span className="monitor-store-update-date"><Icon name="clock" size={13} /> Изменения · {formatDate(latest.checkedAt)}</span>}
+            </div>
+            {error && <p className="monitor-store-update-error"><Icon name="alert" size={15} /> <span><strong>Ошибка проверки</strong> · {error}</span></p>}
+            <MissingProducts products={store.products} />
+            {latest?.status === 'ok' && <CheckChanges changes={latest.changes} />}
+          </article>
+        ))}
+      </section>
+
       <div className="monitoring-sources-heading">
         <div className="section-title">Предложения рынка <span className="monitoring-source-count">{offers.length}</span></div>
       </div>
@@ -252,7 +277,7 @@ export default function Monitoring() {
                     {change ? formatPercent(change.changePercent) : '—'}
                   </td>
                   <td className="monitor-cell-muted">{offer.lastChecked ? timeAgo(offer.lastChecked) : '—'}</td>
-                  <td>{offer.stale ? <span className="badge checking">Устарела</span> : <span className="badge ok">Актуальна</span>}</td>
+                  <td>{offer.stale ? <span className="badge checking">{offer.missingSince ? 'Не найдено' : 'Устарела'}</span> : <span className="badge ok">Актуальна</span>}</td>
                 </tr>
               )
             })}

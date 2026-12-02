@@ -14,6 +14,24 @@ export interface Product {
   manualFields?: { name?: boolean; price?: boolean; url?: boolean }
 }
 
+export interface CheckedProduct {
+  id: string
+  name: string
+  price?: number | null
+  currency?: string
+}
+
+export interface CheckChanges {
+  added: CheckedProduct[]
+  missing: CheckedProduct[]
+  returned: CheckedProduct[]
+  prices: (Pick<CheckedProduct, 'id' | 'name'> & { oldPrice: number | null; newPrice: number; currency: string })[]
+}
+
+export type CheckHistoryEntry =
+  | { checkedAt: string; status: 'ok'; productsFound: number; changes?: CheckChanges }
+  | { checkedAt: string; status: 'error'; error: string }
+
 export interface Store {
   id: string
   name: string
@@ -27,6 +45,10 @@ export interface Store {
   lastCheck: string | null
   lastSuccessCheck?: string | null
   missingProductsCount?: number
+  checkHistory?: CheckHistoryEntry[]
+  automaticChecks?: boolean
+  nextCheckAt?: string | null
+  retryAt?: string | null
   status: 'idle' | 'checking' | 'ok' | 'error'
   lastError: string | null
   pageTitle?: string
@@ -76,6 +98,7 @@ export interface AppSettings {
   defaultCheckIntervalMin: number
   maxConcurrentChecks: number
   notifyPriceChanges: boolean
+  priceNotificationThresholdPercent: number
   ownStoreFavicon: string | null
 }
 
@@ -94,6 +117,7 @@ export interface UpdateState {
 }
 
 export interface MonitorEvent {
+  notification?: { title: string; body: string }
   event: 'store:checking' | 'store:checked' | 'store:error' | 'price:changed' | 'monitor:progress'
   storeId?: string
   phase?: 'fetch' | 'crawl' | 'details' | 'saving' | 'done'

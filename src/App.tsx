@@ -11,8 +11,7 @@ import Toasts, { type Toast } from './components/Toasts'
 import SimilarProductsModal from './components/SimilarProductsModal'
 import UpdateModal from './components/UpdateModal'
 import GlobalTooltip from './components/GlobalTooltip'
-import { formatPrice } from './utils/format'
-import type { AnalyticsFocus, MonitorEvent, UpdateState } from './types'
+import type { AnalyticsFocus, UpdateState } from './types'
 
 export type Page = 'dashboard' | 'analytics' | 'monitoring' | 'stores' | 'store-detail' | 'settings'
 
@@ -29,30 +28,32 @@ export default function App() {
 
   const pushToast = useCallback((toast: Omit<Toast, 'id'>) => {
     const id = ++toastId.current
-    setToasts(current => [...current.slice(-3), { ...toast, id }])
+    setToasts(current => current.some(item => item.key === toast.key)
+      ? current
+      : [...current.slice(-3), { ...toast, id }])
   }, [])
   const dismissToast = useCallback((id: number) => {
     setToasts(current => current.filter(toast => toast.id !== id))
   }, [])
 
   useEffect(() => {
-    window.observa.updateStatus().then(setUpdateState).catch(() => {})
-    window.observa.appVersion().then(setCurrentVersion).catch(() => {})
-    return window.observa.onUpdateEvent(setUpdateState)
-  }, [])
-
-  useEffect(() => window.observa.onUpdateEvent(state => {
-    if (state.status === 'downloaded' && state.version) {
-      pushToast({
-        kind: 'success',
-        title: `Обновление ${state.version} готово`,
-        body: 'Нажмите, чтобы перезапустить и установить',
-        onClick: () => window.observa.updateInstall()
-      })
-    } else if (state.status === 'error' && state.error) {
-      pushToast({ kind: 'error', title: 'Не удалось проверить обновления', body: state.error })
-    }
-  }), [pushToast])
+    let active = true
+    let receivedEvent = false
+    const unsubscribe = window.observa.onUpdateEvent(state => {
+      receivedEvent = true
+      setUpdateState(state)
+      if (state.status === 'error' && state.error) {
+        pushToast({ key: `update:error:${state.error}`, kind: 'error', title: 'Не удалось проверить обновления', body: state.error })
+      }
+    })
+    window.observa.updateStatus().then(state => {
+      if (active && !receivedEvent) setUpdateState(state)
+    }).catch(() => {})
+    window.observa.appVersion().then(version => {
+      if (active) setCurrentVersion(version)
+    }).catch(() => {})
+    return () => { active = false; unsubscribe() }
+  }, [pushToast])
 
   useEffect(() => window.observa.onAppNavigate(target => {
     if (target === 'dashboard' || target === 'analytics' || target === 'monitoring' || target === 'stores' || target === 'settings') {
@@ -62,25 +63,18 @@ export default function App() {
     }
   }), [])
 
-  useEffect(() => window.observa.onMonitorEvent((event: MonitorEvent) => {
-    if (event.event === 'price:changed' && event.productName) {
-      const oldPrice = event.oldPrice ?? null
-      const newPrice = event.newPrice ?? null
-      pushToast({
-        kind: 'info',
-        title: 'Изменение цены',
-        body: `${event.productName}${oldPrice != null && newPrice != null ? `: ${formatPrice(oldPrice, event.currency)} → ${formatPrice(newPrice, event.currency)}` : ''}`,
-        onClick: () => { setAnalyticsFocus(null); setPage('analytics') }
-      })
-    } else if (event.event === 'store:error' && event.storeId) {
-      const storeId = event.storeId
-      pushToast({
-        kind: 'error',
-        title: 'Ошибка проверки источника',
-        body: event.error || undefined,
-        onClick: () => { setSelectedStoreId(storeId); setPage('store-detail') }
-      })
-    }
+  useEffect(() => window.observa.onMonitorEvent(event => {
+    const { storeId, notification } = event
+    if (!storeId || !notification) return
+    const error = event.event === 'store:error'
+    pushToast({
+      ...notification,
+      key: JSON.stringify([event.event, storeId, notification.body]),
+      kind: error ? 'error' : 'info',
+      onClick: error
+        ? () => { setSelectedStoreId(storeId); setPage('store-detail') }
+        : () => { setAnalyticsFocus(null); setSelectedStoreId(null); setPage('monitoring') }
+    })
   }), [pushToast])
 
   const updateModalKey = updateState?.version
@@ -121,7 +115,7 @@ export default function App() {
             <StoreDetail storeId={selectedStoreId} onOpenSimilar={openSimilar} onBack={() => setPage('stores')} />
           )}
           {page === 'analytics' && <Analytics onOpenCompetitors={() => navigate('stores')} focus={analyticsFocus} />}
-          {page === 'monitoring' && <Monitoring />}
+          {page === 'monitoring' && <Monitoring onOpenStore={openStore} />}
           {page === 'settings' && <Settings />}
         </main>
       </div>

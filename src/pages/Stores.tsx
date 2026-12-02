@@ -8,6 +8,7 @@ import FeedbackModal from '../components/FeedbackModal'
 import { useEscapeKey } from '../utils/useEscapeKey'
 import { imageFileToDataUrl } from '../utils/favicon'
 import StoreIcon from '../components/StoreIcon'
+import { MissingProducts } from '../components/CheckChanges'
 
 interface Props {
   onOpenStore: (id: string) => void
@@ -319,7 +320,7 @@ export default function Stores({ onOpenStore }: Props) {
               <div><span>Последнее успешное обновление</span><b>{timeAgo(s.lastSuccessCheck || (s.status === 'ok' ? s.lastCheck : null))}</b></div>
             </div>
             {s.lastError && <div className="source-card-error">{s.lastError}</div>}
-            {!!s.missingProductsCount && <div className="source-card-error">Не найдено при проверке: {s.missingProductsCount}. История сохранена.</div>}
+            <MissingProducts products={s.products} />
             <div className="source-card-footer"><Checkbox checked={s.enabled} onChange={enabled => toggleEnabled(s, enabled)} label="В мониторинге" /><button className="text-button" onClick={() => onOpenStore(s.id)}>Открыть источник</button></div>
           </article>)}
           {visibleStores.length === 0 && <div className="table-empty source-empty">{stores.length ? 'По этим фильтрам источники не найдены.' : 'Список источников пуст.'}</div>}

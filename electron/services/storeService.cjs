@@ -34,6 +34,10 @@ class StoreService {
   _normalizeData(data) {
     data.stores = (data.stores || []).map(store => {
       const sourceType = store.sourceType || (/^https?:\/\/(?:www\.)?t\.me\//i.test(store.url || '') ? 'telegram' : 'website')
+      if (store.status === 'checking') {
+        store.status = store.lastError ? 'error' : store.lastSuccessCheck ? 'ok' : 'idle'
+        this._normalizationChanged = true
+      }
       return {
         ...store,
         role: store.role || 'competitor',

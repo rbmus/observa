@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs')
 const { autoUpdater } = require('electron-updater')
 const { StoreService } = require(path.join(__dirname, 'services/storeService.cjs'))
 const { PriceChecker } = require(path.join(__dirname, 'services/priceChecker.cjs'))
+const { nextCheckAt } = require(path.join(__dirname, 'services/monitorRetry.cjs'))
 const { Analyzer, cleanComparableName, normalizeMatchName, similarityCore } = require(path.join(__dirname, 'services/analyzer.cjs'))
 const { enrichProduct } = require(path.join(__dirname, 'services/enrichment.cjs'))
 const { explainSuggestion } = require(path.join(__dirname, 'services/matchExplanation.cjs'))
@@ -49,6 +50,10 @@ function normalizeReleaseNotes(notes) {
   return null
 }
 
+function isAppFocused() {
+  return mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+}
+
 function setupAutoUpdater() {
   if (!app.isPackaged) return
   autoUpdater.autoDownload = true
@@ -59,6 +64,7 @@ function setupAutoUpdater() {
   autoUpdater.on('download-progress', p => sendUpdateEvent({ status: 'downloading', percent: Math.round(p.percent || 0) }))
   autoUpdater.on('update-downloaded', info => {
     sendUpdateEvent({ status: 'downloaded', version: info.version, releaseNotes: normalizeReleaseNotes(info.releaseNotes) })
+    if (isAppFocused() || !Notification.isSupported()) return
     const notification = new Notification({ title: 'OBSERVA', body: `Готово обновление ${info.version} — перезапустите приложение` })
     notification.on('click', () => openWindow('settings'))
     notification.show()
@@ -67,25 +73,51 @@ function setupAutoUpdater() {
   autoUpdater.checkForUpdates().catch(() => {})
 }
 
-function flushPriceNotification(storeId) {
-  const entry = pendingPriceNotifications.get(storeId)
+function flushPriceNotification(storeId, error) {
+  const pending = pendingPriceNotifications.get(storeId)
   pendingPriceNotifications.delete(storeId)
-  if (!entry || !appSettings?.notifyPriceChanges || !Notification.isSupported()) return
-  const storeName = storeService?.getById(storeId)?.name || entry.storeName || 'Источник'
+  const storeName = storeService.getById(storeId)?.name || 'Источник'
+  const threshold = appSettings?.priceNotificationThresholdPercent ?? 0
+  const changes = pending ? [...pending.values()].filter(change => {
+    if (change.changePercent == null) return true
+    const magnitude = Number(Math.abs(change.changePercent).toFixed(6))
+    return magnitude >= threshold
+  }) : []
+  const [change] = changes
   let body
-  if (entry.changes.length === 1) {
-    const change = entry.changes[0]
+  if (error) {
+    body = error
+  } else if (changes.length === 1) {
     body = `${change.productName}: ${formatNotifyPrice(change.oldPrice, change.currency)} → ${formatNotifyPrice(change.newPrice, change.currency)}`
-  } else if (entry.changes.length > 1) {
-    body = `${entry.changes.length} изменений цен. Например: ${entry.changes[0].productName}`
-  } else if (entry.error) {
-    body = `Ошибка проверки: ${entry.error}`
+  } else if (changes.length > 1) {
+    body = `Изменений цен: ${changes.length}. Например: ${change.productName}`
   } else {
     return
   }
-  const notification = new Notification({ title: `OBSERVA — ${storeName}`, body })
-  notification.on('click', () => openWindow('analytics'))
+
+  const title = `${error ? 'Ошибка проверки' : 'Изменение цен'} — ${storeName}`
+  if (isAppFocused()) return { title, body }
+  if (!appSettings?.notifyPriceChanges || !Notification.isSupported()) return
+  const notification = new Notification({ title, body })
+  notification.on('click', () => openWindow('monitoring'))
   notification.show()
+}
+
+function handleMonitorEvent(event, payload) {
+  let notification
+  if (event === 'price:changed') {
+    const changes = pendingPriceNotifications.get(payload.storeId) || new Map()
+    changes.set(payload.productId, payload)
+    pendingPriceNotifications.set(payload.storeId, changes)
+  } else if (event === 'store:error' || event === 'store:checked') {
+    invalidateAnalytics()
+    notification = flushPriceNotification(payload.storeId, event === 'store:error' ? payload.error || 'Не удалось проверить источник' : null)
+  } else if (event === 'store:checking') {
+    invalidateAnalytics()
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('monitor:event', { event, ...payload, notification })
+  }
 }
 
 function formatNotifyPrice(price, currency) {
@@ -102,12 +134,14 @@ const DEFAULT_SETTINGS = {
   defaultCheckIntervalMin: 60,
   maxConcurrentChecks: 3,
   notifyPriceChanges: true,
+  priceNotificationThresholdPercent: 0,
   ownStoreFavicon: null
 }
 
 function normalizeSettings(value = {}) {
   const validIntervals = new Set([15, 30, 60, 180, 720, 1440])
   const concurrency = Number(value.maxConcurrentChecks)
+  const threshold = Number(value.priceNotificationThresholdPercent)
   return {
     autoStartMonitoring: value.autoStartMonitoring !== false,
     closeToTray: value.closeToTray !== false,
@@ -116,6 +150,7 @@ function normalizeSettings(value = {}) {
     defaultCheckIntervalMin: validIntervals.has(Number(value.defaultCheckIntervalMin)) ? Number(value.defaultCheckIntervalMin) : DEFAULT_SETTINGS.defaultCheckIntervalMin,
     maxConcurrentChecks: Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 8 ? concurrency : DEFAULT_SETTINGS.maxConcurrentChecks,
     notifyPriceChanges: value.notifyPriceChanges !== false,
+    priceNotificationThresholdPercent: [0, 1, 2, 5, 10, 20].includes(threshold) ? threshold : DEFAULT_SETTINGS.priceNotificationThresholdPercent,
     ownStoreFavicon: typeof value.ownStoreFavicon === 'string' && value.ownStoreFavicon.startsWith('data:image/') ? value.ownStoreFavicon : null
   }
 }
@@ -125,8 +160,10 @@ function saveSettings(patch) {
   fs.writeFileSync(settingsFilePath, JSON.stringify(appSettings, null, 2), 'utf8')
   if (priceChecker) {
     priceChecker.maxConcurrentChecks = appSettings.maxConcurrentChecks
-    if (appSettings.autoStartMonitoring && !priceChecker.running) priceChecker.start()
-    else if (!appSettings.autoStartMonitoring && priceChecker.running) priceChecker.stop()
+    if (Object.hasOwn(patch, 'autoStartMonitoring')) {
+      if (appSettings.autoStartMonitoring) priceChecker.start()
+      else priceChecker.stop()
+    }
   }
   if (process.platform === 'win32') {
     app.setLoginItemSettings({
@@ -389,21 +426,7 @@ app.whenReady().then(() => {
 
   storeService = new StoreService(path.join(dataDir, 'stores.json'))
   analyzer = new Analyzer(storeService)
-  priceChecker = new PriceChecker(storeService, analyzer, (event, payload) => {
-    invalidateAnalytics()
-    if (event === 'price:changed' && payload?.storeId) {
-      const entry = pendingPriceNotifications.get(payload.storeId) || { changes: [], error: null }
-      entry.changes.push(payload)
-      pendingPriceNotifications.set(payload.storeId, entry)
-    } else if ((event === 'store:error' || event === 'store:checked') && payload?.storeId) {
-      const entry = pendingPriceNotifications.get(payload.storeId) || { changes: [], error: null }
-      if (event === 'store:error') entry.error = payload.error || 'ошибка проверки'
-      flushPriceNotification(payload.storeId)
-    }
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('monitor:event', { event, ...payload })
-    }
-  })
+  priceChecker = new PriceChecker(storeService, analyzer, handleMonitorEvent)
 
   priceChecker.maxConcurrentChecks = appSettings.maxConcurrentChecks
   if (appSettings.autoStartMonitoring) priceChecker.start()
@@ -476,7 +499,13 @@ app.on('before-quit', () => { isQuitting = true })
 
 // ---------- IPC: магазины ----------
 ipcMain.handle('stores:list', () => storeService.getAll())
-ipcMain.handle('stores:get', (_, id) => storeService.getById(id))
+ipcMain.handle('stores:get', (_, id) => {
+  const store = storeService.getById(id)
+  if (!store) return null
+  const automaticChecks = Boolean(store.enabled && priceChecker.running)
+  const scheduledAt = automaticChecks ? nextCheckAt(store) : 0
+  return { ...store, automaticChecks, nextCheckAt: scheduledAt ? new Date(scheduledAt).toISOString() : null }
+})
 ipcMain.handle('stores:add', (_, store) => { const result = storeService.add(store); invalidateAnalytics(); return result })
 ipcMain.handle('stores:update', (_, id, patch) => {
   if (patch && typeof patch === 'object' && 'customIcon' in patch) {
@@ -646,7 +675,7 @@ ipcMain.handle('window:close', () => mainWindow?.close())
 ipcMain.handle('settings:get', () => appSettings)
 ipcMain.handle('settings:update', (_, patch) => {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Некорректные настройки')
-  const allowed = ['autoStartMonitoring', 'closeToTray', 'launchAtLogin', 'startMinimized', 'defaultCheckIntervalMin', 'maxConcurrentChecks', 'notifyPriceChanges', 'ownStoreFavicon']
+  const allowed = ['autoStartMonitoring', 'closeToTray', 'launchAtLogin', 'startMinimized', 'defaultCheckIntervalMin', 'maxConcurrentChecks', 'notifyPriceChanges', 'priceNotificationThresholdPercent', 'ownStoreFavicon']
   const safePatch = Object.fromEntries(Object.entries(patch).filter(([key]) => allowed.includes(key)))
   return saveSettings(safePatch)
 })
