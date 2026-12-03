@@ -80,6 +80,7 @@ contextBridge.exposeInMainWorld('observa', {
 
   // analytics
   analyticsSummary: getAnalyticsSummary,
+  analyticsMatchWithAi: () => ipcRenderer.invoke('analytics:matchWithAi'),
   analyticsMarketModelStatus: () => ipcRenderer.invoke('analytics:marketModelStatus'),
   onMarketAiProgress: (cb) => {
     const listener = (_, state) => cb(state)
@@ -87,6 +88,19 @@ contextBridge.exposeInMainWorld('observa', {
     return () => ipcRenderer.removeListener('analytics:marketProgress', listener)
   },
   analyticsMarketAi: (storeId) => ipcRenderer.invoke('analytics:marketAi', storeId),
+  analyticsDiscoveryStatus: storeId => ipcRenderer.invoke('analytics:discoveryStatus', storeId),
+  analyticsDiscoveryRun: storeId => ipcRenderer.invoke('analytics:discoveryRun', storeId),
+  analyticsDiscoveryEnabled: enabled => ipcRenderer.invoke('analytics:discoveryEnabled', enabled),
+  onDiscoveryChanged: cb => {
+    const listener = () => cb()
+    ipcRenderer.on('analytics:discovery-changed', listener)
+    return () => ipcRenderer.removeListener('analytics:discovery-changed', listener)
+  },
+  onDiscoveryFound: cb => {
+    const listener = (_, result) => cb(result)
+    ipcRenderer.on('analytics:discovery-found', listener)
+    return () => ipcRenderer.removeListener('analytics:discovery-found', listener)
+  },
   analyticsMarketDiscovery: (storeId, query) => ipcRenderer.invoke('analytics:marketDiscovery', storeId, query),
   analyticsSimilarProducts: (storeId, productId) => ipcRenderer.invoke('analytics:similarProducts', storeId, productId),
   analyticsPriceDynamics: (storeId, productId) => ipcRenderer.invoke('analytics:priceDynamics', storeId, productId),

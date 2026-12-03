@@ -1,3 +1,11 @@
+function exclusionForKnownMatch(offer, matches, row) {
+  if (!matches) return null
+  if (offer.missingSince) return 'Не найдено при последней проверке'
+  if (offer.stale) return 'Цена устарела — обновите источник'
+  const sameSeller = row?.offers.find(item => item.storeKey && item.storeKey === offer.storeKey)
+  return sameSeller ? `Тот же продавец: ${sameSeller.storeName || sameSeller.productName}` : null
+}
+
 function explainSuggestion(offer, target, row, groups) {
   if (offer.missingSince) return 'Не найдено при последней проверке'
   if (offer.stale) return 'Цена устарела — обновите источник'
@@ -10,4 +18,4 @@ function explainSuggestion(offer, target, row, groups) {
   return 'Требует проверки сопоставления'
 }
 
-module.exports = { explainSuggestion }
+module.exports = { explainSuggestion, exclusionForKnownMatch }

@@ -1,4 +1,5 @@
 const { getDomain } = require('tldts')
+const { semanticPairs } = require('./semanticMatching.cjs')
 
 const NUMBER_WORDS = {
   one: '1', first: '1', один: '1', одна: '1', одного: '1',
@@ -199,7 +200,7 @@ class Analyzer {
     this.storeService = storeService
   }
 
-  buildSummary(stores) {
+  buildSummary(stores, vectors, verified = new Set()) {
     // Sources with monitoring disabled are excluded from all calculations —
     // offers, comparisons, stats and change tracking — they only remain in
     // storesStatus so the store list itself stays complete.
@@ -563,6 +564,32 @@ class Analyzer {
       if (preferRep(rightCluster.rep, leftCluster.rep)) leftCluster.rep = rightCluster.rep
       clusters.delete(rightRoot)
     }
+    if (vectors?.size) {
+      const pairs = semanticPairs(candidateByRef, pairScores, vectors, refKey, isSeparated, verified)
+      const accepted = new Map(pairs.map(pair => [pair.pair, pair]))
+      for (const { left, right, score, web } of pairs) {
+        const leftRoot = findRoot(left)
+        const rightRoot = findRoot(right)
+        if (leftRoot === rightRoot) continue
+        const a = clusters.get(leftRoot)
+        const b = clusters.get(rightRoot)
+        if (a.currency !== b.currency || [...b.storeKeys].some(key => a.storeKeys.has(key))) continue
+        const compatible = a.offers.every(offer => b.offers.every(other => {
+          if (isSeparated(offer, other)) return false
+          return (offer.matchName.key === other.matchName.key && offer.matchName.variant === other.matchName.variant) ||
+            accepted.has(JSON.stringify([refKey(offer), refKey(other)].sort()))
+        }))
+        if (!compatible) continue
+        parent.set(rightRoot, leftRoot)
+        a.offers.push(...b.offers)
+        for (const key of b.storeKeys) a.storeKeys.add(key)
+        a.confidence = Math.min(a.confidence, b.confidence, score)
+        a.ai = true
+        a.web = Boolean(a.web || b.web || web)
+        if (preferRep(b.rep, a.rep)) a.rep = b.rep
+        clusters.delete(rightRoot)
+      }
+    }
     for (const cluster of clusters.values()) {
       groups.push({
         productName: cluster.rep.productName,
@@ -570,6 +597,8 @@ class Analyzer {
         currency: cluster.rep.currency,
         offers: cluster.offers,
         confidence: cluster.confidence,
+        ai: cluster.ai,
+        web: cluster.web,
         manual: false
       })
     }
@@ -587,7 +616,7 @@ class Analyzer {
       if (leftIndex == null || rightIndex == null || leftIndex === rightIndex) continue
       const left = candidateByRef.get(leftRef)
       const right = candidateByRef.get(rightRef)
-      if (!left || !right) continue
+      if (!left || !right || isSeparated(left, right)) continue
       if (left.matchName.variant !== right.matchName.variant) continue
       const groupPairKey = [leftIndex, rightIndex].sort((a, b) => a - b).join('|')
       const existing = suggestionByGroupPair.get(groupPairKey)
@@ -635,7 +664,7 @@ class Analyzer {
         matchedNames: [...new Set(offers.map(offer => offer.productName))],
         matchConfidence: group.confidence,
         manual: Boolean(group.manual),
-        matchMethod: group.manual ? 'manual' : new Set(offers.map(offer => offer.productName.toLocaleLowerCase('ru'))).size > 1 ? 'alias' : 'exact',
+        matchMethod: group.manual ? 'manual' : group.web ? 'ai-web' : group.ai ? 'ai' : new Set(offers.map(offer => offer.productName.toLocaleLowerCase('ru'))).size > 1 ? 'alias' : 'exact',
         offers,
         ownOffers,
         bestCompetitor,

@@ -67,3 +67,41 @@ test('confirmed group accepts same product from an additional store without over
   rules.separatedPairs = [['a|a-product', 'b|b-product']]
   assert.equal(new Analyzer(service).buildSummary([a,b,c]).priceMatrix.some(row => row.ownOffers.length && row.bestCompetitor), false)
 })
+
+test('local AI applies strong unambiguous matches and honors qualifiers and explicit splits', () => {
+  const { embeddingText } = require('../electron/services/semanticMatching.cjs')
+  const a = store('a', 'Figma профессиональный', 500, { own: true })
+  const b = store('b', 'Figma для дизайнеров', 400)
+  const d = store('d', 'Figma дизайн', 420, { url: b.url })
+  const row = stores => new Analyzer().buildSummary(stores, new Map(stores.flatMap(s =>
+    s.products.map(product => [embeddingText(product.name), [1, 0]]))))
+  assert.equal(row([a, b]).priceMatrix.find(item => item.bestCompetitor)?.matchMethod, 'ai')
+  assert.equal(row([a, b, d]).priceMatrix.some(item => item.bestCompetitor), false)
+  for (const [left, right] of [
+    ['Spotify Premium США 3 месяца', 'Spotify Premium Турция 3 месяца'],
+    ['PS Plus Essential 1 месяц', 'PS Plus Deluxe 1 месяц'],
+    ['Netflix 1 месяц', 'Netflix 12 месяцев'],
+    ['App Store 700 ₽ Россия', 'App Store 3 000 ₽ Россия'],
+    ['МТС Инвестиции', 'МТС Банк'],
+    ['Geometry Dash', 'Geometry Dash Lite']
+  ]) {
+    assert.equal(row([store('a', left, 500, { own: true }), store('b', right, 400)])
+      .priceMatrix.some(item => item.bestCompetitor), false)
+  }
+  const split = new Analyzer({ getHistory: () => [], getComparisonRules: () => ({
+    manualMatches: [], separatedPairs: [['a|a-product', 'b|b-product']]
+  }) })
+  assert.equal(split.buildSummary([a, b], new Map([
+    [embeddingText(a.products[0].name), [1, 0]], [embeddingText(b.products[0].name), [1, 0]]
+  ])).priceMatrix.some(item => item.bestCompetitor), false)
+})
+
+test('AI can group transliterated service names without shared text tokens', () => {
+  const { embeddingText } = require('../electron/services/semanticMatching.cjs')
+  const a = store('a', 'Дискорд Нитро 1 месяц', 500, { own: true })
+  const b = store('b', 'Discord Nitro 1 месяц', 400)
+  const vectors = new Map([a, b].map(s => [embeddingText(s.products[0].name), [1, 0]]))
+  const analyzer = new Analyzer()
+  assert.equal(analyzer.buildSummary([a, b]).priceMatrix.some(row => row.bestCompetitor), false)
+  assert.equal(analyzer.buildSummary([a, b], vectors).priceMatrix.find(row => row.bestCompetitor)?.matchMethod, 'ai')
+})

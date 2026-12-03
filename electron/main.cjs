@@ -9,14 +9,27 @@ const { PriceChecker } = require(path.join(__dirname, 'services/priceChecker.cjs
 const { nextCheckAt } = require(path.join(__dirname, 'services/monitorRetry.cjs'))
 const { Analyzer, cleanComparableName, normalizeMatchName, similarityCore } = require(path.join(__dirname, 'services/analyzer.cjs'))
 const { enrichProduct } = require(path.join(__dirname, 'services/enrichment.cjs'))
-const { explainSuggestion } = require(path.join(__dirname, 'services/matchExplanation.cjs'))
+const { explainSuggestion, exclusionForKnownMatch } = require(path.join(__dirname, 'services/matchExplanation.cjs'))
 
+const { createMarketDiscovery } = require('./services/marketDiscovery.cjs')
 const { createMarketAi } = require('./services/marketAi.cjs')
 
 const { createLocalEmbeddings } = require('./services/localEmbeddings.cjs')
+const { embeddingText, matchingQualifiers, webPairKey } = require('./services/semanticMatching.cjs')
+const { createWebMatching } = require('./services/webMatching.cjs')
 
 let localEmbeddings
 let marketAi
+let marketDiscovery
+let comparisonVectors = new Map()
+let comparisonInput = ''
+let comparisonRequest
+let comparisonRetryAt = 0
+let comparisonTimer
+let webMatching
+let webMatchTimer
+let webMatchRequest
+let webRetryAt = 0
 
 let mainWindow = null
 let storeService = null
@@ -182,15 +195,71 @@ function saveSettings(patch) {
   return appSettings
 }
 
+function scheduleComparisonMatching() {
+  if (isQuitting || comparisonTimer || comparisonRequest || !localEmbeddings?.status().installed) return
+  comparisonTimer = setTimeout(() => {
+    comparisonTimer = null
+    if (isQuitting) return
+    void refreshComparisonVectors(getAnalyticsSummary()).catch(error => {
+      console.error('[OBSERVA] ИИ-сопоставление:', error.message)
+      scheduleComparisonMatching()
+    })
+  }, Math.max(400, comparisonRetryAt - Date.now()))
+  comparisonTimer.unref()
+}
+
+function scheduleWebMatching(delay = 2_500) {
+  if (isQuitting || webMatchTimer || webMatchRequest || !comparisonVectors.size) return
+  webMatchTimer = setTimeout(() => {
+    webMatchTimer = null
+    if (isQuitting) return
+    const before = webMatching.confirmed.size
+    webMatchRequest = webMatching.verify(getAnalyticsSummary().matchSuggestions, () => isQuitting)
+    let next = false
+    void webMatchRequest.then(({ checked }) => {
+      next = checked > 0
+      if (webMatching.confirmed.size !== before) invalidateAnalytics()
+    }).catch(error => {
+      console.error('[OBSERVA] Веб-проверка совпадений:', error.message)
+      webRetryAt = Date.now() + 2 * 60_000
+      next = true
+    }).finally(() => {
+      webMatchRequest = null
+      if (next) scheduleWebMatching(15_000)
+    })
+  }, Math.max(delay, webRetryAt - Date.now()))
+  webMatchTimer.unref()
+}
+
 function invalidateAnalytics() {
   analyticsSummaryCache = null
+  scheduleComparisonMatching()
+  scheduleWebMatching()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:data-changed')
+}
+
+function refreshComparisonVectors(summary) {
+  if (comparisonRequest) return comparisonRequest
+  const texts = [...new Set(summary.allOffers.filter(offer => !offer.missingSince && offer.price > 0)
+    .map(offer => embeddingText(cleanComparableName(offer.productName))).filter(Boolean))].sort()
+  const key = JSON.stringify(texts)
+  if (key === comparisonInput || !texts.length) return Promise.resolve()
+  comparisonRequest = localEmbeddings.embed(texts).then(vectors => {
+    comparisonVectors = vectors
+    comparisonInput = key
+    comparisonRetryAt = 0
+  }).catch(error => {
+    comparisonRetryAt = Date.now() + 60_000
+    throw error
+  }).finally(() => { comparisonRequest = null }).then(() => invalidateAnalytics())
+  return comparisonRequest
 }
 
 function getAnalyticsSummary() {
   if (!analyticsSummaryCache || Date.now() - analyticsSummaryCachedAt >= 60_000) {
-    analyticsSummaryCache = analyzer.buildSummary(storeService.getAll())
+    analyticsSummaryCache = analyzer.buildSummary(storeService.getAll(), comparisonVectors, webMatching?.confirmed)
     analyticsSummaryCachedAt = Date.now()
+
   }
   return analyticsSummaryCache
 }
@@ -441,6 +510,28 @@ app.whenReady().then(() => {
     }
   })
   marketAi = createMarketAi({ embed: localEmbeddings.embed })
+  marketDiscovery = createMarketDiscovery({
+    file: path.join(dataDir, 'market-discovery.json'),
+    ai: marketAi,
+    ready: () => localEmbeddings.status().installed,
+    getStores: () => storeService.getAll(),
+    getSummary: getAnalyticsSummary,
+    onChange: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('analytics:discovery-changed')
+    },
+    onFind: result => {
+      if (isAppFocused()) {
+        mainWindow.webContents.send('analytics:discovery-found', result)
+      } else if (Notification.isSupported()) {
+        const notification = new Notification({ title: 'OBSERVA · ИИ-анализ рынка', body: `Новые кандидаты: ${result.count}. Открыть рекомендации.` })
+        notification.on('click', () => openWindow('market-ai'))
+        notification.show()
+      }
+    }
+  })
+  marketDiscovery.start()
+  webMatching = createWebMatching({ embed: localEmbeddings.embed, file: path.join(dataDir, 'web-matches.json') })
+  scheduleComparisonMatching()
   priceChecker = new PriceChecker(storeService, analyzer, handleMonitorEvent)
 
   priceChecker.maxConcurrentChecks = appSettings.maxConcurrentChecks
@@ -512,6 +603,9 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  clearTimeout(comparisonTimer)
+  clearTimeout(webMatchTimer)
+  marketDiscovery?.stop()
   localEmbeddings?.dispose()
 })
 
@@ -700,11 +794,21 @@ ipcMain.handle('settings:update', (_, patch) => {
 
 // ---------- IPC: аналитика ----------
 ipcMain.handle('analytics:summary', () => getAnalyticsSummary())
+ipcMain.handle('analytics:matchWithAi', async () => {
+  await refreshComparisonVectors(getAnalyticsSummary())
+  return getAnalyticsSummary().priceMatrix.filter(row => (row.matchMethod === 'ai' || row.matchMethod === 'ai-web')).length
+})
 ipcMain.handle('analytics:marketModelStatus', () => localEmbeddings.status())
 ipcMain.handle('analytics:marketAi', (_, storeId) =>
-  marketAi.analyze(getAnalyticsSummary(), storeService.getAll(), storeId))
+  marketAi.analyze(getAnalyticsSummary(), storeService.getAll(), storeId).finally(scheduleComparisonMatching))
+ipcMain.handle('analytics:discoveryStatus', (_, storeId) => marketDiscovery.read(storeId))
+ipcMain.handle('analytics:discoveryRun', (_, storeId) => marketDiscovery.run(storeId))
+ipcMain.handle('analytics:discoveryEnabled', (_, enabled) => {
+  if (typeof enabled !== 'boolean') throw new Error('Некорректная настройка автопоиска.')
+  return marketDiscovery.setEnabled(enabled)
+})
 ipcMain.handle('analytics:marketDiscovery', (_, storeId, query) =>
-  marketAi.discover(getAnalyticsSummary(), storeService.getAll(), storeId, query))
+  marketAi.discover(getAnalyticsSummary(), storeService.getAll(), storeId, query).finally(scheduleComparisonMatching))
 ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
   const stores = storeService.getAll()
   const store = stores.find(s => s.id === storeId)
@@ -749,9 +853,23 @@ ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
 
   const byPrice = (a, b) => (a.price ?? Infinity) - (b.price ?? Infinity)
   const row = summary.priceMatrix.find(r => r.offers.some(offer => `${offer.storeId}|${offer.productId}` === ref))
-  const decorateSuggestion = offer => {
-    const { matchName, ...rest } = offer
-    return { ...rest, matchReason: explainSuggestion(offer, target, row, summary.priceMatrix) }
+  const matchedIds = new Set(row?.offers.map(offer => `${offer.storeId}|${offer.productId}`))
+  const knownNames = [product.name, ...(row?.matchedNames || [])].map(name => {
+    const clean = cleanComparableName(name)
+    return { clean, match: normalizeMatchName(clean) }
+  })
+  const excluded = []
+  const suggestions = []
+  for (const offer of keywordOffers.sort(byPrice)) {
+    if (matchedIds.has(`${offer.storeId}|${offer.productId}`)) continue
+    const { matchName, ...details } = offer
+    const clean = cleanComparableName(offer.productName)
+    const matches = knownNames.some(name => name.match.variant === matchName.variant &&
+      (name.match.key === matchName.key ||
+        (matchingQualifiers(name.clean, clean) && webMatching?.confirmed.has(webPairKey(name.clean, clean)))))
+    const exclusion = exclusionForKnownMatch(offer, matches, row)
+    if (exclusion) excluded.push({ ...details, matchReason: exclusion })
+    else suggestions.push({ ...details, matchReason: explainSuggestion(offer, target, row, summary.priceMatrix) })
   }
   if (row) {
     // Union of the strict comparison group and keyword matches from other groups.
@@ -768,12 +886,12 @@ ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
     for (const offer of [...row.offers.map(toOffer), toOffer(selfOffer)]) {
       merged.set(`${offer.storeId}|${offer.productId}`, offer)
     }
-    return { productName: row.productName, currency: row.currency, offers: [...merged.values()].sort(byPrice), suggestions: keywordOffers.filter(offer => !merged.has(`${offer.storeId}|${offer.productId}`)).map(decorateSuggestion).sort(byPrice) }
+    return { productName: row.productName, currency: row.currency, offers: [...merged.values()].sort(byPrice), suggestions, excluded }
   }
 
   // The product never reached the comparison matrix (no price or singleton
   // competitor) — keyword matches are the answer.
-  return { productName: product.name, currency: product.currency || 'RUB', offers: [], suggestions: keywordOffers.map(decorateSuggestion).sort(byPrice) }
+  return { productName: product.name, currency: product.currency || 'RUB', offers: [], suggestions, excluded }
 })
 ipcMain.handle('analytics:priceDynamics', (_, storeId, productId) =>
   storeService.getHistory(storeId, productId))

@@ -12,6 +12,8 @@ import { MissingProducts } from '../components/CheckChanges'
 
 interface Props {
   onOpenStore: (id: string) => void
+  sourceDraft?: { name: string; url: string } | null
+  onSourceDraftConsumed: () => void
 }
 
 interface FormState {
@@ -25,7 +27,7 @@ interface FormState {
 
 const EMPTY_FORM: FormState = { name: '', url: '', category: 'general', checkIntervalMin: 60, role: 'competitor', sourceType: 'website' }
 
-export default function Stores({ onOpenStore }: Props) {
+export default function Stores({ onOpenStore, sourceDraft, onSourceDraftConsumed }: Props) {
   const [stores, setStores] = useState<Store[]>([])
   const [showModal, setShowModal] = useState(false)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
@@ -62,6 +64,21 @@ export default function Stores({ onOpenStore }: Props) {
     })
     return () => { window.clearTimeout(timer); unsubscribe() }
   }, [])
+
+  useEffect(() => {
+    if (!sourceDraft) return
+    let active = true
+    const open = (checkIntervalMin = EMPTY_FORM.checkIntervalMin) => {
+      if (!active) return
+      setError('')
+      const sourceType = /^https:\/\/(?:www\.)?(?:t|telegram)\.me\//i.test(sourceDraft.url) ? 'telegram' : 'website'
+      setForm({ ...EMPTY_FORM, ...sourceDraft, sourceType, checkIntervalMin })
+      setShowModal(true)
+      onSourceDraftConsumed()
+    }
+    void window.observa.settingsGet().then(settings => open(settings.defaultCheckIntervalMin), () => open())
+    return () => { active = false }
+  }, [sourceDraft, onSourceDraftConsumed])
 
   const addStore = async () => {
     if (!form.url) { setError('Укажите URL магазина'); return }

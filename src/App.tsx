@@ -17,6 +17,7 @@ export type Page = 'dashboard' | 'analytics' | 'monitoring' | 'stores' | 'store-
 
 export default function App() {
   const [page, setPage] = useState<Page>('dashboard')
+  const [sourceDraft, setSourceDraft] = useState<{ name: string; url: string } | null>(null)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
   const [similarTarget, setSimilarTarget] = useState<{ storeId: string; productId: string } | null>(null)
   const [analyticsFocus, setAnalyticsFocus] = useState<AnalyticsFocus | null>(null)
@@ -55,13 +56,34 @@ export default function App() {
     return () => { active = false; unsubscribe() }
   }, [pushToast])
 
+  const openMarketRecommendations = useCallback((storeId?: string) => {
+    setSelectedStoreId(null)
+    setSimilarTarget(null)
+    setAnalyticsFocus({ marketAi: true, marketStoreId: storeId })
+    setPage('analytics')
+  }, [])
+
+  useEffect(() => window.observa.onDiscoveryFound(({ storeId, count, at }) => {
+    pushToast({
+      key: `market-discovery:${storeId}:${at}`,
+      kind: 'success',
+      title: 'ИИ нашёл новые источники',
+      body: `Новые кандидаты: ${count}. Открой рекомендации, чтобы посмотреть.`,
+      onClick: () => openMarketRecommendations(storeId)
+    })
+  }), [pushToast, openMarketRecommendations])
+
   useEffect(() => window.observa.onAppNavigate(target => {
+    if (target === 'market-ai') {
+      openMarketRecommendations()
+      return
+    }
     if (target === 'dashboard' || target === 'analytics' || target === 'monitoring' || target === 'stores' || target === 'settings') {
       setPage(target)
       setSelectedStoreId(null)
       setAnalyticsFocus(null)
     }
-  }), [])
+  }), [openMarketRecommendations])
 
   useEffect(() => window.observa.onMonitorEvent(event => {
     const { storeId, notification } = event
@@ -86,6 +108,14 @@ export default function App() {
     updateModalKey !== updateDismissedKey
   )
 
+  const addDiscoveredSource = (draft: { name: string; url: string }) => {
+    setSourceDraft(draft)
+    setSelectedStoreId(null)
+    setPage('stores')
+  }
+
+  const consumeSourceDraft = useCallback(() => setSourceDraft(null), [])
+
   const openStore = (id: string) => {
     setSelectedStoreId(id)
     setPage('store-detail')
@@ -109,12 +139,12 @@ export default function App() {
       <div className="app-body">
         <Sidebar page={page} onNavigate={navigate} onOpenStore={openStore} />
         <main className="main">
-          {page === 'dashboard' && <Dashboard onOpenStore={openStore} onOpenSimilar={openSimilar} onNavigate={navigate} />}
-          {page === 'stores' && <Stores onOpenStore={openStore} />}
+          {page === 'dashboard' && <Dashboard onOpenMarket={openMarketRecommendations} onOpenStore={openStore} onOpenSimilar={openSimilar} onNavigate={navigate} />}
+          {page === 'stores' && <Stores onOpenStore={openStore} sourceDraft={sourceDraft} onSourceDraftConsumed={consumeSourceDraft} />}
           {page === 'store-detail' && selectedStoreId && (
             <StoreDetail storeId={selectedStoreId} onOpenSimilar={openSimilar} onBack={() => setPage('stores')} />
           )}
-          {page === 'analytics' && <Analytics onOpenCompetitors={() => navigate('stores')} onOpenStore={openStore} focus={analyticsFocus} />}
+          {page === 'analytics' && <Analytics onAddSource={addDiscoveredSource} onOpenCompetitors={() => navigate('stores')} onOpenStore={openStore} focus={analyticsFocus} />}
           {page === 'monitoring' && <Monitoring onOpenStore={openStore} />}
           {page === 'settings' && <Settings />}
         </main>

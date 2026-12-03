@@ -1454,13 +1454,9 @@ select option { color: var(--text); background: var(--bg-card); }
 .monitor-status-strip { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 11px 16px; margin-bottom: 18px; }
 .monitor-status-item { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .monitor-status-item b { color: var(--text); font-weight: 600; }
-.market-table-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-.market-table-toolbar .search-box { flex: 0 1 280px; }
 .market-table-wrap { max-height: 560px; overflow: auto; }
 .market-watch-table { min-width: 900px; }
 .market-watch-table thead th { position: sticky; top: 0; z-index: 2; }
-.market-watch-table th.sortable { cursor: pointer; user-select: none; }
-.market-watch-table th.sortable:hover { color: var(--text); }
 .offer-kind { display: inline-block; padding: 3px 8px; border-radius: 6px; background: var(--bg-secondary); color: var(--text-secondary); font-size: 10px; font-weight: 500; white-space: nowrap; }
 .offer-kind-telegram { color: var(--telegram); background: var(--telegram-soft); }
 .offer-kind-subscriptions { color: var(--accent); background: var(--accent-glow); }
@@ -1608,7 +1604,16 @@ select option { color: var(--text); background: var(--bg-card); }
 .market-ai-list > li > :is(strong, button, span, small, details) { grid-column: 1; justify-self: start; text-align: left; }
 .market-ai-list > li > :is(span, small) { color: var(--text-secondary); }
 .market-ai-list > li > b { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.market-ai-result-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+@media (max-width: 700px) {
+  .market-ai-list > li > .market-ai-result-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+}
 .market-ai-store-link { display: inline-flex; align-items: center; gap: 7px; }
 .market-ai-score { background: var(--accent-glow); color: var(--accent-hover); border-radius: 999px; padding: 3px 7px; }
 .market-ai-pairs { padding-inline-start: 16px; margin: 5px 0 0; }
 .market-ai-pairs li + li { margin-top: 4px; }
+.market-ai-dashboard { margin-bottom: 12px; }
+.market-ai-actions label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.market-ai-actions input[type="checkbox"] { accent-color: var(--accent); }
+.market-sort-button { color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; white-space: nowrap; }
+.market-offer-link { color: var(--text); text-align: left; }

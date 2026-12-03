@@ -95,6 +95,50 @@ function hostKey(url) {
   }
 }
 
+function isRussianMarketUrl(url) {
+  try {
+    const { protocol, hostname, username, password } = new URL(url)
+    return protocol === 'https:' && !username && !password &&
+      /\.(?:ru|xn--p1ai)$/.test(hostname.replace(/\.$/, ''))
+  } catch {
+    return false
+  }
+}
+
+function telegramSource(url) {
+  try {
+    const { protocol, hostname, username, password, pathname, searchParams } = new URL(url)
+    if (protocol !== 'https:' || username || password || !/^(?:www\.)?(?:t|telegram)\.me$/.test(hostname)) return null
+    const parts = pathname.toLowerCase().split('/').filter(Boolean)
+    const preview = parts[0] === 's'
+    if (preview) parts.shift()
+    const [handle, subpage] = parts
+    if (!/^[a-z][a-z0-9_]{4,31}$/.test(handle || '') ||
+        /^(?:joinchat|addlist|proxy|share|addstickers|addemoji|invoice|boost|login|confirmphone)$/.test(handle)) return null
+    if (!preview && ((subpage && /^[a-z][a-z0-9_]{2,31}$/.test(subpage) && parts.length === 2) ||
+        (!subpage && searchParams.has('startapp')))) {
+      return { kind: 'telegram-mini-app', key: `t.me/${handle}/${subpage || ''}` }
+    }
+    if (handle.endsWith('bot') || parts.length > 2 || (subpage && !/^\d+$/.test(subpage))) return null
+    return { kind: 'telegram-channel', key: `t.me/${handle}` }
+  } catch {
+    return null
+  }
+}
+
+function discoveryKey(page) {
+  const telegram = telegramSource(page.url)
+  if (telegram) {
+    return /купить|продаж|заказ|оформить|оплатить|магазин|прайс|цен[аы]|подписк|пополнен|руб(?:лей|ля)?\b|₽/iu
+      .test(`${page.title} ${page.description}`) ? telegram.key : null
+  }
+  return isRussianMarketUrl(page.url) ? hostKey(page.url) : null
+}
+
+function sourceKey(url) {
+  return telegramSource(url)?.key || hostKey(url)
+}
+
 function searchUrl(href) {
   try {
     const address = new URL(href, 'https://duckduckgo.com')
@@ -105,11 +149,11 @@ function searchUrl(href) {
   return null
 }
 
-async function searchShops(query) {
+async function searchShops(query, { region } = {}) {
   let response
   try {
     response = await axios.get('https://lite.duckduckgo.com/lite/', {
-      params: { q: query }, headers: { 'User-Agent': 'Mozilla/5.0' },
+      params: { q: query, kl: region }, headers: { 'User-Agent': 'Mozilla/5.0' },
       maxRedirects: 2, maxContentLength: 1024 * 1024, timeout: 12_000
     })
   } catch {
@@ -128,69 +172,77 @@ async function searchShops(query) {
   return results.slice(0, 30)
 }
 
-function createMarketAi({ embed, search = searchShops }) {
-  let active = false
+const SHOP_HINT = /купить|продаж|заказ|оформить|оплатить|магазин|прайс|цены|подписк|пополнен|buy\b|purchase|checkout|shop\b|store\b|price|pricing|[₽€$]/iu
+const DIRECTORY_HOSTS = /^(?:google|apple|microsoft|wikipedia|reddit|youtube|vk|yandex|mail|t)\./i
 
-  const run = async (summary, stores, storeId, query) => {
+function createMarketAi({ embed, search = searchShops }) {
+
+  const run = async (summary, stores, storeId, query, automatic = false) => {
     const ownStore = stores.find(store => store.id === storeId && store.role === 'own' && store.enabled !== false)
     if (!ownStore) throw new Error('Выберите включённый источник с ролью «Мой магазин».')
     const byStore = Map.groupBy(summary.allOffers, offer => offer.storeId)
     const own = catalog(byStore.get(storeId) || [])
     if (!own.length) throw new Error('В выбранном магазине пока нет позиций для сравнения.')
-    if (active) throw new Error('Анализ уже выполняется. Дождитесь результата.')
-    active = true
-    try {
-      if (query) {
-        const knownDomains = new Set(stores.map(store => hostKey(store.url)))
-        const seen = new Set()
-        const pages = (await search(query)).filter(page => {
-          const key = hostKey(page.url)
-          if (!key || knownDomains.has(key) || seen.has(key)) return false
-          seen.add(key)
-          return true
-        }).map(page => ({ ...page, text: `${page.title}. ${page.description}` }))
-        if (!pages.length) return []
-        const embeddings = await embed([...own, ...pages].map(item => item.text))
-        return pages.map(({ text, ...page }) => {
-          const examples = own.map(item => ({ name: item.name, score: cosine(embeddings.get(item.text), embeddings.get(text)) }))
-            .filter(item => item.score >= MIN_SIMILARITY)
-            .sort((a, b) => b.score - a.score).slice(0, 3)
-          return { ...page, score: Math.round(100 * (examples[0]?.score || 0)), examples: examples.map(item => item.name) }
-        }).filter(page => page.score).sort((a, b) => b.score - a.score).slice(0, 6)
+    if (query) {
+      const knownDomains = new Set(stores.map(store => sourceKey(store.url)))
+      const seen = new Set()
+      const options = { region: 'ru-ru' }
+      const searches = await Promise.allSettled([
+        search(query, options),
+        search(`${query} site:t.me`, options)
+      ])
+      if (searches.every(result => result.status === 'rejected')) throw searches[0].reason
+      const pages = searches.flatMap((result, index) => result.status === 'fulfilled'
+        ? result.value.filter(page => index === 0 || telegramSource(page.url))
+        : []).filter(page => {
+        const key = discoveryKey(page)
+        if (!key || knownDomains.has(key) || seen.has(key)) return false
+        if (automatic && ((!telegramSource(page.url) && DIRECTORY_HOSTS.test(key)) || !SHOP_HINT.test(`${page.title} ${page.description} ${page.url}`))) return false
+        seen.add(key)
+        return true
+      }).map(page => ({ ...page, text: `${page.title}. ${page.description}` }))
+      if (!pages.length) return []
+      const embeddings = await embed([...own, ...pages].map(item => item.text)
+        .concat(automatic ? pages.map(page => page.title) : []))
+      return pages.map(({ text, ...page }) => {
+        const examples = own.map(item => ({ name: item.name, score: Math.max(cosine(embeddings.get(item.text), embeddings.get(text)),
+          automatic ? cosine(embeddings.get(item.text), embeddings.get(page.title)) : 0) }))
+          .filter(item => item.score >= MIN_SIMILARITY)
+          .sort((a, b) => b.score - a.score).slice(0, 3)
+        const telegram = telegramSource(page.url)
+        return { ...page, ...(telegram && { kind: telegram.kind }), score: Math.round(100 * (examples[0]?.score || 0)), examples: examples.map(item => item.name) }
+      }).filter(page => automatic ? page.score >= 78 || (page.score >= 74 && page.examples.length >= 2) : page.score).sort((a, b) => b.score - a.score).slice(0, 6)
+    }
+    const competitors = stores.filter(store => store.role !== 'own' && store.enabled !== false)
+      .map(store => ({ store, items: catalog(byStore.get(store.id) || []) }))
+      .filter(group => group.items.length)
+    const sample = competitors.slice(0, MAX_STORES)
+    const similarities = []
+    if (sample.length) {
+      const embeddings = await embed([...own, ...sample.flatMap(group => group.items)].map(item => item.text))
+      for (const { store, items } of sample) {
+        const comparison = compareCatalogs(own, items, embeddings)
+        if (comparison) similarities.push({
+          storeId: store.id, name: store.name, url: store.url, ...comparison
+        })
       }
-      const competitors = stores.filter(store => store.role !== 'own' && store.enabled !== false)
-        .map(store => ({ store, items: catalog(byStore.get(store.id) || []) }))
-        .filter(group => group.items.length)
-      const sample = competitors.slice(0, MAX_STORES)
-      const similarities = []
-      if (sample.length) {
-        const embeddings = await embed([...own, ...sample.flatMap(group => group.items)].map(item => item.text))
-        for (const { store, items } of sample) {
-          const comparison = compareCatalogs(own, items, embeddings)
-          if (comparison) similarities.push({
-            storeId: store.id, name: store.name, url: store.url, ...comparison
-          })
-        }
-        similarities.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ru'))
-      }
-      return {
-        storeId, ownSample: own.length, analyzedStores: sample.length, availableStores: competitors.length,
-        similarities: similarities.slice(0, 8), pricePosition: pricePosition(summary.priceMatrix, storeId)
-      }
-    } finally {
-      active = false
+      similarities.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ru'))
+    }
+    return {
+      storeId, ownSample: own.length, analyzedStores: sample.length, availableStores: competitors.length,
+      similarities: similarities.slice(0, 8), pricePosition: pricePosition(summary.priceMatrix, storeId)
     }
   }
 
   return {
     analyze: (summary, stores, storeId) => run(summary, stores, storeId),
-    discover: (summary, stores, storeId, query) => {
+    discover: (summary, stores, storeId, query, { automatic = false } = {}) => {
       if (typeof query !== 'string' || query.trim().length < 3 || query.length > 200) {
         throw new Error('Введите поисковый запрос длиной от 3 до 200 символов.')
       }
-      return run(summary, stores, storeId, query.trim())
+      return run(summary, stores, storeId, query.trim(), automatic)
     }
   }
 }
 
-module.exports = { createMarketAi }
+module.exports = { createMarketAi, hostKey, discoveryKey, sourceKey, searchPublicResults: searchShops }

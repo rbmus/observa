@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Page } from '../App'
-import type { Store, MonitorStatus, AnalyticsSummary, PriceMatrixRow } from '../types'
+import type { Store, MonitorStatus, AnalyticsSummary, MarketDiscoveryStatus, PriceMatrixRow } from '../types'
 import { formatPrice, formatPercent, timeAgo } from '../utils/format'
 import { faviconCandidates } from '../utils/favicon'
 import { Icon } from '../components/icons'
@@ -9,16 +9,31 @@ import PricePositionChart from '../components/PricePositionChart'
 import WatchCarousel from '../components/WatchCarousel'
 
 interface Props {
+  onOpenMarket: (id?: string) => void
   onOpenStore: (id: string) => void
   onOpenSimilar: (storeId: string, productId: string) => void
   onNavigate: (p: Page) => void
 }
 
-export default function Dashboard({ onOpenStore, onOpenSimilar, onNavigate }: Props) {
+export default function Dashboard({ onOpenMarket, onOpenStore, onOpenSimilar, onNavigate }: Props) {
   const [stores, setStores] = useState<Store[]>([])
   const [status, setStatus] = useState<MonitorStatus | null>(null)
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null)
   const [loading, setLoading] = useState(true)
+  const [marketDiscovery, setMarketDiscovery] = useState<MarketDiscoveryStatus | null>(null)
+  const ownStoreId = stores.find(store => store.role === 'own' && store.enabled !== false)?.id
+
+  useEffect(() => {
+    let active = true
+    setMarketDiscovery(null)
+    if (!ownStoreId) return
+    const refresh = () => window.observa.analyticsDiscoveryStatus(ownStoreId).then(status => {
+      if (active) setMarketDiscovery(status)
+    }).catch(() => {})
+    const unsubscribe = window.observa.onDiscoveryChanged(refresh)
+    void refresh()
+    return () => { active = false; unsubscribe() }
+  }, [ownStoreId])
 
   const refresh = () => {
     Promise.all([window.observa.storesList(), window.observa.monitorStatus(), window.observa.analyticsSummary()]).then(([allStores, monitor, analytics]) => {
@@ -190,6 +205,14 @@ export default function Dashboard({ onOpenStore, onOpenSimilar, onNavigate }: Pr
             </div>
           </section>
 
+          {ownStoreId && <section className="dashboard-panel market-ai-panel market-ai-dashboard">
+            <div className="market-ai-heading">
+              <div><h2><Icon name="activity" size={16} /> ИИ-анализ рынка</h2>
+                <p>{marketDiscovery?.items.length ? `Новые источники к проверке: ${marketDiscovery.items.length}`
+                  : marketDiscovery?.running ? 'Ищу похожие магазины…' : 'Рекомендации и позиция твоего магазина по ценам'}</p></div>
+              <button type="button" className="btn" onClick={() => onOpenMarket(ownStoreId)}>Открыть ИИ-анализ <Icon name="forward" size={14} /></button>
+            </div>
+          </section>}
           <section className="ov-lower">
             <div className="dashboard-panel market-dashboard-comparisons">
               <div className="panel-heading"><div><span className="market-eyebrow">ЦЕНЫ И РАЗНИЦА</span><h2>{ownComparisons.length ? 'Мои услуги и конкуренты' : 'Сравнение предложений'}</h2><p>{ownComparisons.length ? `${aboveMarket} выше рынка · ${belowMarket} на уровне или ниже` : 'Наиболее заметные ценовые различия'}</p></div><button className="text-button" onClick={() => onNavigate('analytics')}>Вся таблица</button></div>

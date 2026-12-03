@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PricePoint, Product, SimilarProductsResult } from '../types'
+import type { MarketOffer, PricePoint, Product, SimilarProductsResult } from '../types'
 import { formatPrice, formatPercent, timeAgo } from '../utils/format'
 import PriceChart from './PriceChart'
 import PriceCompareChart from './PriceCompareChart'
@@ -12,6 +12,23 @@ interface Props {
   storeId: string
   productId: string
   onClose: () => void
+}
+
+function OfferNotes({ title, offers, storeUrl }: { title: string; offers?: MarketOffer[]; storeUrl: string }) {
+  if (!offers?.length) return null
+  return <>
+    <div className="similar-section-title">{title}</div>
+    <div className="similar-grid">{offers.map(offer => <div className="product-card similar-card" key={`${offer.storeId}:${offer.productId}`}>
+      <div className="product-img"><ProductImage imageUrl={offer.imageUrl} sourceUrl={offer.url || storeUrl} className="product-image" /></div>
+      <div className="product-body">
+        <div className="product-name">{offer.productName}</div>
+        <div className="similar-store">{offer.storeName}</div>
+        <div className="product-price">{formatPrice(offer.price, offer.currency)}</div>
+        <div className="similar-match-reason">{offer.matchReason}</div>
+        {offer.lastChecked && <div className="similar-store">Проверено {timeAgo(offer.lastChecked)}</div>}
+      </div>
+    </div>)}</div>
+  </>
 }
 
 export default function SimilarProductsModal({ storeId, productId, onClose }: Props) {
@@ -27,22 +44,32 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
     setProduct(null)
     setResult(null)
     setHistory([])
-    Promise.all([
-      window.observa.storesGet(storeId),
-      window.observa.analyticsSimilarProducts(storeId, productId),
-      window.observa.monitorHistory(storeId, productId)
-    ]).then(([store, similar, points]) => {
-      if (!active) return
-      setProduct(store?.products.find(item => item.id === productId) || null)
-      setStoreUrl(store?.url || '')
-      setResult(similar)
-      setHistory(points)
-    }).catch(() => {
-      if (active) setResult({ productName: '', currency: 'RUB', offers: [] })
-    }).finally(() => {
-      if (active) setLoading(false)
+    let timer: number | undefined
+    let request = 0
+    const refresh = () => {
+      const current = ++request
+      return Promise.all([
+        window.observa.storesGet(storeId),
+        window.observa.analyticsSimilarProducts(storeId, productId),
+        window.observa.monitorHistory(storeId, productId)
+      ]).then(([store, similar, points]) => {
+        if (!active || current !== request) return
+        setProduct(store?.products.find(item => item.id === productId) || null)
+        setStoreUrl(store?.url || '')
+        setResult(similar)
+        setHistory(points)
+      }).catch(() => {
+        if (active && current === request) setResult(previous => previous ?? { productName: '', currency: 'RUB', offers: [] })
+      }).finally(() => {
+        if (active && current === request) setLoading(false)
+      })
+    }
+    void refresh()
+    const unsubscribe = window.observa.onDataChanged(() => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(refresh, 200)
     })
-    return () => { active = false }
+    return () => { active = false; window.clearTimeout(timer); unsubscribe() }
   }, [storeId, productId])
 
   useEscapeKey(true, onClose)
@@ -62,7 +89,7 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
           {loading
             ? 'Ищем похожие предложения…'
             : result
-              ? `Сопоставлено: ${result.offers.length} · Похожих для проверки: ${result.suggestions?.length || 0}`
+              ? `Сопоставлено: ${result.offers.length} · Требуют проверки: ${result.suggestions?.length || 0} · Вне расчёта: ${result.excluded?.length || 0}`
               : ''}
         </div>
 
@@ -106,13 +133,8 @@ export default function SimilarProductsModal({ storeId, productId, onClose }: Pr
           <div className="empty-state compact">Сопоставленных предложений пока нет</div>
         )}
 
-        {!!result?.suggestions?.length && <>
-          <div className="similar-section-title">Похожие предложения — требуют проверки</div>
-          <div className="similar-grid">{result.suggestions.map(offer => <div className="product-card similar-card" key={`${offer.storeId}:${offer.productId}`}>
-            <div className="product-img"><ProductImage imageUrl={offer.imageUrl} sourceUrl={offer.url || storeUrl} className="product-image" /></div>
-            <div className="product-body"><div className="product-name">{offer.productName}</div><div className="similar-store">{offer.storeName}</div><div className="product-price">{formatPrice(offer.price, offer.currency)}</div><div className="similar-match-reason">{offer.matchReason}</div>{offer.lastChecked && <div className="similar-store">Проверено {timeAgo(offer.lastChecked)}</div>}</div>
-          </div>)}</div>
-        </>}
+        <OfferNotes title="Совпадают, но вне расчёта цены" offers={result?.excluded} storeUrl={storeUrl} />
+        <OfferNotes title="Похожие предложения — требуют проверки" offers={result?.suggestions} storeUrl={storeUrl} />
 
         {history.length > 0 && (
           <div className="similar-history">

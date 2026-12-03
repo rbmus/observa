@@ -19,6 +19,7 @@ function createLocalEmbeddings({ directory, bundledEngine, progress = () => {} }
   let endpoint
   let starting
   let idleTimer
+  let queue = Promise.resolve()
 
   function stopEngine() {
     clearTimeout(idleTimer)
@@ -166,7 +167,14 @@ function createLocalEmbeddings({ directory, bundledEngine, progress = () => {} }
   }
 
   return {
-    embed,
+    embed: texts => {
+      const request = queue.then(() => {
+        abort.signal.throwIfAborted()
+        return embed(texts)
+      })
+      queue = request.catch(() => {})
+      return request
+    },
     status: () => ({ installed: Boolean(modelIsPresent(modelPath)), size: MODEL.size }),
     dispose: () => { abort.abort(); stopEngine() }
   }

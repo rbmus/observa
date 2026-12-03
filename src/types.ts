@@ -103,6 +103,8 @@ export interface AppSettings {
 }
 
 export interface AnalyticsFocus {
+  marketAi?: boolean
+  marketStoreId?: string
   key?: string
   search?: string
 }
@@ -205,7 +207,7 @@ export interface PriceMatrixRow {
   matchedNames: string[]
   matchConfidence: number
   manual?: boolean
-  matchMethod?: 'manual' | 'alias' | 'exact'
+  matchMethod?: 'manual' | 'alias' | 'exact' | 'ai' | 'ai-web'
   offers: PriceOffer[]
   ownOffers: PriceOffer[]
   bestCompetitor: PriceOffer | null
@@ -218,6 +220,7 @@ export interface SimilarProductsResult {
   currency: string
   offers: MarketOffer[]
   suggestions?: MarketOffer[]
+  excluded?: MarketOffer[]
 }
 
 export interface MatchSuggestionOffer {
@@ -274,7 +277,18 @@ export interface MarketAiReport {
   }
 }
 
+export interface MarketDiscoveryStatus {
+  enabled: boolean
+  running: boolean
+  lastChecked: string | null
+  nextCheck: string | null
+  error: string | null
+  items: MarketDiscoveryResult[]
+  report: MarketAiReport | null
+}
+
 export interface MarketDiscoveryResult {
+  kind?: 'telegram-channel' | 'telegram-mini-app'
   title: string
   description: string
   url: string
@@ -345,7 +359,7 @@ declare global {
       openExternal: (url: string) => Promise<void>
       faviconResolve: (url: string) => Promise<string[]>
       onMonitorEvent: (cb: (data: MonitorEvent) => void) => () => void
-      onAppNavigate: (cb: (page: 'dashboard' | 'analytics' | 'monitoring' | 'stores' | 'settings') => void) => () => void
+      onAppNavigate: (cb: (page: 'dashboard' | 'analytics' | 'monitoring' | 'stores' | 'settings' | 'market-ai') => void) => () => void
       onDataChanged: (cb: () => void) => () => void
       winMinimize: () => Promise<void>
       winToggleMaximize: () => Promise<void>
@@ -357,9 +371,15 @@ declare global {
       updateInstall: () => Promise<void>
       onUpdateEvent: (cb: (state: UpdateState) => void) => () => void
       analyticsSummary: () => Promise<AnalyticsSummary>
+      analyticsMatchWithAi: () => Promise<number>
       analyticsMarketModelStatus: () => Promise<{ installed: boolean; size: number }>
       onMarketAiProgress: (cb: (progress: MarketAiProgress) => void) => () => void
       analyticsMarketAi: (storeId: string) => Promise<MarketAiReport>
+      analyticsDiscoveryStatus: (storeId: string) => Promise<MarketDiscoveryStatus>
+      analyticsDiscoveryRun: (storeId: string) => Promise<MarketDiscoveryStatus>
+      analyticsDiscoveryEnabled: (enabled: boolean) => Promise<void>
+      onDiscoveryChanged: (cb: () => void) => () => void
+      onDiscoveryFound: (cb: (result: { storeId: string; count: number; at: string }) => void) => () => void
       analyticsMarketDiscovery: (storeId: string, query: string) => Promise<MarketDiscoveryResult[]>
       analyticsSimilarProducts: (storeId: string, productId: string) => Promise<SimilarProductsResult | null>
       analyticsPriceDynamics: (storeId: string, productId: string) => Promise<PricePoint[]>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { MarketAiProgress, MarketAiReport, MarketDiscoveryResult, MarketPriceExample, Store } from '../types'
-import { formatPercent, formatPrice } from '../utils/format'
+import type { MarketAiProgress, MarketAiReport, MarketDiscoveryResult, MarketDiscoveryStatus, MarketPriceExample, Store } from '../types'
+import { formatDate, formatPercent, formatPrice } from '../utils/format'
 import { Icon } from './icons'
 import Loader from './Loader'
 import StoreIcon from './StoreIcon'
@@ -23,10 +23,31 @@ function PriceExamples({ examples, label }: { examples: MarketPriceExample[]; la
   </div>
 }
 
-export default function MarketAi({ onOpenStore }: { onOpenStore: (id: string) => void }) {
+type AddSource = (draft: { name: string; url: string }) => void
+
+function DiscoveryList({ results, onAddSource }: { results: MarketDiscoveryResult[]; onAddSource: AddSource }) {
+  return <ul className="market-ai-list">{results.map(result => <li key={result.url}>
+    <button type="button" className="text-button" onClick={() => void window.observa.openExternal(result.url)}>{result.title} <Icon name="external" size={13} /></button>
+    <span>{result.kind === 'telegram-channel' ? 'Канал Telegram' : result.kind === 'telegram-mini-app' ? 'Мини-приложение Telegram' : host(result.url)} · {result.description}</span>
+    <div className="market-ai-result-actions">
+      <b className="market-ai-score">{result.score}%</b>
+      {result.kind !== 'telegram-mini-app' && <button type="button" className="btn small" aria-label={`Добавить ${result.title} в источники`}
+        onClick={() => onAddSource({ name: result.kind === 'telegram-channel' ? result.title : host(result.url).replace(/^www\./, ''), url: result.url })}>
+        <Icon name="plus" size={13} /> В источники
+      </button>}
+    </div>
+    <small>Похожие позиции · {result.examples.join(', ')}</small>
+  </li>)}</ul>
+}
+
+export default function MarketAi({ onAddSource, onOpenStore, preferredStoreId }: { onAddSource: AddSource; onOpenStore: (id: string) => void; preferredStoreId?: string }) {
   const [stores, setStores] = useState<Store[] | null>(null)
   const [storeId, setStoreId] = useState('')
-  const [report, setReport] = useState<MarketAiReport | null>(null)
+  const [manualReport, setReport] = useState<MarketAiReport | null>(null)
+  const [discovery, setDiscovery] = useState<MarketDiscoveryStatus | null>(null)
+  const [discoveryError, setDiscoveryError] = useState('')
+  const [changingDiscovery, setChangingDiscovery] = useState(false)
+  const report = manualReport || discovery?.report
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<MarketDiscoveryResult[] | null>(null)
   const [model, setModel] = useState<{ installed: boolean; size: number } | null>(null)
@@ -40,12 +61,42 @@ export default function MarketAi({ onOpenStore }: { onOpenStore: (id: string) =>
       if (!active) return
       const own = stores.filter(store => store.role === 'own' && store.enabled !== false)
       setStores(own)
-      setStoreId(own[0]?.id || '')
+      setReport(null)
+      setResults(null)
+      setStoreId(own.find(store => store.id === preferredStoreId)?.id || own[0]?.id || '')
     }).catch(() => { if (active) setError({ mode: 'analysis', message: 'Не удалось загрузить список магазинов.' }) })
     window.observa.analyticsMarketModelStatus().then(status => { if (active) setModel(status) }).catch(() => {})
     const unsubscribe = window.observa.onMarketAiProgress(state => setProgress(state))
     return () => { active = false; unsubscribe() }
-  }, [])
+  }, [preferredStoreId])
+
+  useEffect(() => {
+    if (!storeId) return
+    let active = true
+    let request = 0
+    setDiscovery(null)
+    setDiscoveryError('')
+    const refresh = () => {
+      const current = ++request
+      void window.observa.analyticsDiscoveryStatus(storeId).then(value => {
+        if (active && current === request) setDiscovery(value)
+      }).catch(() => { if (active) setDiscoveryError('Не удалось загрузить рекомендации.') })
+    }
+    const unsubscribe = window.observa.onDiscoveryChanged(refresh)
+    refresh()
+    return () => { active = false; unsubscribe() }
+  }, [storeId])
+
+  const changeDiscovery = async (action: 'toggle' | 'run') => {
+    if (!storeId || !discovery) return
+    setChangingDiscovery(true)
+    setDiscoveryError('')
+    try {
+      if (action === 'toggle') await window.observa.analyticsDiscoveryEnabled(!discovery.enabled)
+      else await window.observa.analyticsDiscoveryRun(storeId)
+    } catch { setDiscoveryError('Не удалось обновить автопоиск.') }
+    finally { setChangingDiscovery(false) }
+  }
 
   const run = async (mode: 'analysis' | 'web') => {
     if (!storeId || busy) return
@@ -69,12 +120,29 @@ export default function MarketAi({ onOpenStore }: { onOpenStore: (id: string) =>
   return <div className="market-ai">
     <section className="dashboard-panel market-ai-panel">
       <div className="market-ai-heading">
+        <h2><Icon name="search" size={17} /> Рекомендованные источники</h2>
+        <div className="market-ai-actions">
+          <label><input type="checkbox" checked={Boolean(discovery?.enabled)} disabled={!discovery || changingDiscovery}
+            onChange={() => void changeDiscovery('toggle')} /> Автопоиск</label>
+          <button type="button" className="btn small" disabled={!discovery?.enabled || !model?.installed || discovery.running || changingDiscovery}
+            onClick={() => void changeDiscovery('run')}><Icon name="refresh" size={13} /> {discovery?.running ? 'Ищу…' : 'Искать сейчас'}</button>
+        </div>
+      </div>
+      <p>Раз в сутки Observa ищет новые источники среди сайтов .ru и .рф, русскоязычных Telegram-каналов и мини-приложений по названиям услуг твоих включённых магазинов. В поиск отправляются названия, цены остаются в Observa.</p>
+      {discovery?.lastChecked && <p>Последний поиск · {formatDate(discovery.lastChecked)}</p>}
+      {discovery?.enabled && discovery.nextCheck && <p>Следующая попытка · {formatDate(discovery.nextCheck)}</p>}
+      {(discoveryError || discovery?.error) && <p role="status">{discoveryError || discovery?.error}</p>}
+      {discovery?.items.length ? <DiscoveryList onAddSource={onAddSource} results={discovery.items} /> :
+        discovery?.lastChecked && <p>Подходящих новых источников пока нет.</p>}
+    </section>
+    <section className="dashboard-panel market-ai-panel">
+      <div className="market-ai-heading">
         <div>
           <h2><Icon name="activity" size={17} /> ИИ-анализ рынка</h2>
           <p>Встроенная модель ИИ ищет сходство по ассортименту. Цены берутся из сопоставленных предложений Observa.</p>
         </div>
         <div className="market-ai-actions">
-          <select aria-label="Мой магазин" value={storeId} disabled={!stores?.length || Boolean(busy)} onChange={event => {
+          <select aria-label="Мой магазин" value={storeId} disabled={!stores?.length || Boolean(busy) || changingDiscovery} onChange={event => {
             setStoreId(event.target.value)
             setReport(null)
             setResults(null)
@@ -155,14 +223,7 @@ export default function MarketAi({ onOpenStore }: { onOpenStore: (id: string) =>
       </div>}
       {Boolean(results?.length) && <p>Кандидаты из веб-поиска, оценённые по заголовкам и описаниям страниц.</p>}
       {results?.length === 0 && <p>По этому запросу не найдено новых похожих сайтов.</p>}
-      {Boolean(results?.length) && <ul className="market-ai-list">
-        {results?.map(result => <li key={result.url}>
-          <button type="button" className="text-button" onClick={() => void window.observa.openExternal(result.url)}>{result.title} <Icon name="external" size={13} /></button>
-          <span>{host(result.url)} · {result.description}</span>
-          <b className="market-ai-score">{result.score}%</b>
-          <small>Похожие позиции · {result.examples.join(', ')}</small>
-        </li>)}
-      </ul>}
+      {results?.length ? <DiscoveryList onAddSource={onAddSource} results={results} /> : null}
     </section>
   </div>
 }
