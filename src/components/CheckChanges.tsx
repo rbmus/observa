@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
 import type { CheckChanges as Changes, Product } from '../types'
 import { formatDate, formatPercent, formatPrice } from '../utils/format'
-import { Icon } from './icons'
+import { Icon, type IconName } from './icons'
 
 type ChangeKind = 'missing' | 'returned' | 'added' | 'price'
 
-const changeIcons: Record<ChangeKind, string> = {
+const changeIcons: Record<ChangeKind, IconName> = {
   missing: 'search',
   returned: 'refresh',
   added: 'plus',
@@ -30,7 +30,7 @@ function ChangeGroup({ kind, label, count, children }: {
         <span className="check-change-icon"><Icon name={changeIcons[kind]} size={14} /></span>
         <span className="check-change-label">{label}</span>
         <span className="check-change-count">{count}</span>
-        <span className="check-change-chevron" aria-hidden="true" />
+        <span className="check-change-chevron"><Icon name="chevronDown" size={14} /></span>
       </summary>
       {children}
     </details>
@@ -99,7 +99,7 @@ export default function CheckChanges({ changes }: { changes?: Changes }) {
                 <span className="check-change-product"><strong>{product.name}</strong></span>
                 <span className="check-change-prices">
                   {product.oldPrice != null && (
-                    <><span className="check-change-old-price">{formatPrice(product.oldPrice, product.currency)}</span><span aria-hidden="true">→</span></>
+                    <><span className="check-change-old-price">{formatPrice(product.oldPrice, product.currency)}</span><Icon name="forward" size={13} /></>
                   )}
                   <strong>{formatPrice(product.newPrice, product.currency)}</strong>
                   {delta != null && (

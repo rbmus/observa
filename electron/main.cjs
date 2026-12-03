@@ -11,6 +11,13 @@ const { Analyzer, cleanComparableName, normalizeMatchName, similarityCore } = re
 const { enrichProduct } = require(path.join(__dirname, 'services/enrichment.cjs'))
 const { explainSuggestion } = require(path.join(__dirname, 'services/matchExplanation.cjs'))
 
+const { createMarketAi } = require('./services/marketAi.cjs')
+
+const { createLocalEmbeddings } = require('./services/localEmbeddings.cjs')
+
+let localEmbeddings
+let marketAi
+
 let mainWindow = null
 let storeService = null
 let priceChecker = null
@@ -426,6 +433,14 @@ app.whenReady().then(() => {
 
   storeService = new StoreService(path.join(dataDir, 'stores.json'))
   analyzer = new Analyzer(storeService)
+  localEmbeddings = createLocalEmbeddings({
+    directory: path.join(dataDir, 'market-ai'),
+    bundledEngine: app.isPackaged ? path.join(process.resourcesPath, 'market-ai') : null,
+    progress: state => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('analytics:marketProgress', state)
+    }
+  })
+  marketAi = createMarketAi({ embed: localEmbeddings.embed })
   priceChecker = new PriceChecker(storeService, analyzer, handleMonitorEvent)
 
   priceChecker.maxConcurrentChecks = appSettings.maxConcurrentChecks
@@ -495,7 +510,10 @@ app.on('window-all-closed', () => {
   // The app remains available from the system tray until the user selects Exit.
 })
 
-app.on('before-quit', () => { isQuitting = true })
+app.on('before-quit', () => {
+  isQuitting = true
+  localEmbeddings?.dispose()
+})
 
 // ---------- IPC: магазины ----------
 ipcMain.handle('stores:list', () => storeService.getAll())
@@ -682,6 +700,11 @@ ipcMain.handle('settings:update', (_, patch) => {
 
 // ---------- IPC: аналитика ----------
 ipcMain.handle('analytics:summary', () => getAnalyticsSummary())
+ipcMain.handle('analytics:marketModelStatus', () => localEmbeddings.status())
+ipcMain.handle('analytics:marketAi', (_, storeId) =>
+  marketAi.analyze(getAnalyticsSummary(), storeService.getAll(), storeId))
+ipcMain.handle('analytics:marketDiscovery', (_, storeId, query) =>
+  marketAi.discover(getAnalyticsSummary(), storeService.getAll(), storeId, query))
 ipcMain.handle('analytics:similarProducts', (_, storeId, productId) => {
   const stores = storeService.getAll()
   const store = stores.find(s => s.id === storeId)

@@ -34,6 +34,7 @@
   "build": {
     "appId": "com.observa.app",
     "productName": "OBSERVA",
+    "afterPack": "./scripts/bundleLlama.cjs",
     "directories": {
       "output": "release"
     },

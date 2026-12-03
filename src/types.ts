@@ -238,6 +238,50 @@ export interface MatchSuggestion {
   offers: MatchSuggestionOffer[]
 }
 
+export interface MarketPriceExample {
+  name: string
+  currency: string
+  ownPrice: number
+  competitorPrice: number
+  competitorName: string
+  percent: number
+}
+
+export type MarketAiProgress =
+  | { phase: 'model'; loaded: number; total: number }
+  | { phase: 'loading' | 'analysis' }
+
+export interface MarketAiReport {
+  storeId: string
+  ownSample: number
+  analyzedStores: number
+  availableStores: number
+  similarities: {
+    storeId: string
+    name: string
+    url: string
+    score: number
+    similarCount: number
+    examples: { ownName: string; otherName: string }[]
+  }[]
+  pricePosition: {
+    total: number
+    higher: number
+    lower: number
+    equal: number
+    higherExamples: MarketPriceExample[]
+    lowerExamples: MarketPriceExample[]
+  }
+}
+
+export interface MarketDiscoveryResult {
+  title: string
+  description: string
+  url: string
+  score: number
+  examples: string[]
+}
+
 export interface AnalyticsSummary {
   storesCount: number
   competitorStoresCount: number
@@ -313,6 +357,10 @@ declare global {
       updateInstall: () => Promise<void>
       onUpdateEvent: (cb: (state: UpdateState) => void) => () => void
       analyticsSummary: () => Promise<AnalyticsSummary>
+      analyticsMarketModelStatus: () => Promise<{ installed: boolean; size: number }>
+      onMarketAiProgress: (cb: (progress: MarketAiProgress) => void) => () => void
+      analyticsMarketAi: (storeId: string) => Promise<MarketAiReport>
+      analyticsMarketDiscovery: (storeId: string, query: string) => Promise<MarketDiscoveryResult[]>
       analyticsSimilarProducts: (storeId: string, productId: string) => Promise<SimilarProductsResult | null>
       analyticsPriceDynamics: (storeId: string, productId: string) => Promise<PricePoint[]>
       analyticsSaveMatch: (refs: { storeId: string; productId: string }[], label: string) => Promise<void>

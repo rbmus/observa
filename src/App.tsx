@@ -114,7 +114,7 @@ export default function App() {
           {page === 'store-detail' && selectedStoreId && (
             <StoreDetail storeId={selectedStoreId} onOpenSimilar={openSimilar} onBack={() => setPage('stores')} />
           )}
-          {page === 'analytics' && <Analytics onOpenCompetitors={() => navigate('stores')} focus={analyticsFocus} />}
+          {page === 'analytics' && <Analytics onOpenCompetitors={() => navigate('stores')} onOpenStore={openStore} focus={analyticsFocus} />}
           {page === 'monitoring' && <Monitoring onOpenStore={openStore} />}
           {page === 'settings' && <Settings />}
         </main>

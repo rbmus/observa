@@ -8,8 +8,10 @@ import Checkbox from '../components/Checkbox'
 import PriceComparisonChart from '../components/PriceComparisonChart'
 import MarketHistoryChart, { type MarketHistorySeries } from '../components/MarketHistoryChart'
 import ProductImage from '../components/ProductImage'
+import MarketAi from '../components/MarketAi'
 
-interface Props { onOpenCompetitors: () => void; focus?: AnalyticsFocus | null }
+interface Props { onOpenCompetitors: () => void; onOpenStore: (id: string) => void; focus?: AnalyticsFocus | null }
+type View = 'comparisons' | 'offers' | 'review' | 'market-ai'
 
 const FILTERS_KEY = 'observa.analytics.filters'
 
@@ -21,7 +23,7 @@ function loadFilters() {
       storeType: ['all', 'own', 'competitor', 'telegram'].includes(saved.storeType) ? saved.storeType : 'all',
       currency: typeof saved.currency === 'string' ? saved.currency : 'all',
       comparisonOnly: Boolean(saved.comparisonOnly),
-      view: saved.view === 'offers' || saved.view === 'review' ? saved.view : 'comparisons'
+      view: (saved.view === 'offers' || saved.view === 'review' || saved.view === 'market-ai' ? saved.view : 'comparisons') as View
     }
   } catch { return null }
 }
@@ -34,7 +36,7 @@ function offerIsStale(offer: MarketOffer, now: number) {
   return Boolean(offer.stale) || !offer.lastChecked || now - new Date(offer.lastChecked).getTime() > (offer.staleAfterMs || 60 * 60 * 1000)
 }
 
-export default function Analytics({ onOpenCompetitors, focus }: Props) {
+export default function Analytics({ onOpenCompetitors, onOpenStore, focus }: Props) {
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null)
   const [exporting, setExporting] = useState(false)
   const [message, setMessage] = useState('')
@@ -43,7 +45,7 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
   const [storeType, setStoreType] = useState<'all' | 'own' | 'competitor' | 'telegram'>(initialFilters?.storeType ?? 'all')
   const [currency, setCurrency] = useState(initialFilters?.currency ?? 'all')
   const [comparisonOnly, setComparisonOnly] = useState(initialFilters?.comparisonOnly ?? false)
-  const [view, setView] = useState<'comparisons' | 'offers' | 'review'>(initialFilters?.view ?? 'comparisons')
+  const [view, setView] = useState<View>(initialFilters?.view ?? 'comparisons')
   const [selectedReviewKeys, setSelectedReviewKeys] = useState<string[]>([])
   const [selectedMatch, setSelectedMatch] = useState('')
   const [marketHistory, setMarketHistory] = useState<MarketHistorySeries[]>([])
@@ -214,14 +216,14 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
       <div className="page-header analytics-header">
         <div>
           <div className="page-title">Сравнение цен</div>
-          <div className="page-subtitle">Сопоставленные услуги, тарифы и предложения магазинов · {filteredMatrix.length} из {summary.priceMatrix.length}</div>
+          <div className="page-subtitle">{view === 'market-ai' ? 'Позиция твоего магазина и похожие конкуренты' : `Сопоставленные услуги, тарифы и предложения магазинов · ${filteredMatrix.length} из ${summary.priceMatrix.length}`}</div>
         </div>
         <div className="analytics-actions">
           {summary.ownStoresCount === 0 && <button className="btn primary" onClick={onOpenCompetitors}><Icon name="plus" size={14} /> Добавить свой магазин</button>}
-          {view !== 'review' && <button className="btn" onClick={() => exportFile('xlsx', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> Excel (.xlsx)</button>}
-          {view !== 'review' && <button className="btn" onClick={() => exportFile('csv', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> CSV</button>}
-          {view !== 'review' && <button className="btn" onClick={() => exportFile('pdf', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> PDF</button>}
-          <button className="btn" onClick={refresh}><Icon name="refresh" size={14} /> Обновить</button>
+          {(view === 'comparisons' || view === 'offers') && <button className="btn" onClick={() => exportFile('xlsx', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> Excel (.xlsx)</button>}
+          {(view === 'comparisons' || view === 'offers') && <button className="btn" onClick={() => exportFile('csv', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> CSV</button>}
+          {(view === 'comparisons' || view === 'offers') && <button className="btn" onClick={() => exportFile('pdf', exportRows)} disabled={exporting || !exportRows.length}><Icon name="external" size={14} /> PDF</button>}
+          {view !== 'market-ai' && <button className="btn" onClick={refresh}><Icon name="refresh" size={14} /> Обновить</button>}
         </div>
       </div>
       {message && <div className="export-message">{message}</div>}
@@ -237,7 +239,9 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
         <button role="tab" aria-selected={view === 'comparisons'} className={view === 'comparisons' ? 'selected' : ''} onClick={() => setView('comparisons')}>Сравнения <span>{filteredMatrix.length}</span></button>
         <button role="tab" aria-selected={view === 'offers'} className={view === 'offers' ? 'selected' : ''} onClick={() => setView('offers')}>Все предложения <span>{filteredOffers.length}</span></button>
         <button role="tab" aria-selected={view === 'review'} className={view === 'review' ? 'selected' : ''} onClick={() => setView('review')}>Проверка совпадений <span>{reviewEntries.length}</span></button>
+        <button role="tab" aria-selected={view === 'market-ai'} className={view === 'market-ai' ? 'selected' : ''} onClick={() => setView('market-ai')}><Icon name="activity" size={14} /> ИИ-анализ рынка</button>
       </div>
+      {view === 'market-ai' ? <MarketAi onOpenStore={onOpenStore} /> : <>
       <div className="competitor-toolbar analytics-toolbar">
         <label className="search-box"><Icon name="search" size={16} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Услуга или магазин…" /></label>
         <div className="filter-pills" role="group" aria-label="Фильтр источника">
@@ -343,6 +347,7 @@ export default function Analytics({ onOpenCompetitors, focus }: Props) {
           </tbody></table></div>
         </div>
       </div>}
+      </>}
     </div>
   )
 }

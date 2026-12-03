@@ -130,7 +130,9 @@ export default function Monitoring({ onOpenStore }: { onOpenStore: (id: string) 
   const toggleSort = (key: SortKey) => {
     setSort(current => current.key === key ? { key, dir: current.dir === 1 ? -1 : 1 } : { key, dir: key === 'name' || key === 'updated' ? 1 : -1 })
   }
-  const sortMark = (key: SortKey) => sort.key === key ? (sort.dir === 1 ? ' ↑' : ' ↓') : ''
+  const sortMark = (key: SortKey) => sort.key === key
+    ? <> <Icon name={sort.dir === 1 ? 'trendingUp' : 'trendingDown'} size={12} /></>
+    : null
 
   const toggleStartAtLogin = async () => {
     const enabled = await window.observa.monitorSetStartAtLogin(!startAtLogin)
@@ -178,7 +180,7 @@ export default function Monitoring({ onOpenStore }: { onOpenStore: (id: string) 
             </button>
           )}
           <button className="btn" onClick={checkAll} disabled={checking === 'all'}>
-            {checking === 'all' ? 'Проверка…' : <><Icon name="zap" size={14} /> Проверить все сейчас</>}
+            {checking === 'all' ? 'Проверка…' : <><Icon name="scan" size={14} /> Проверить все сейчас</>}
           </button>
           <button className={`btn ${status?.running ? 'danger' : 'primary'}`} onClick={toggleMonitor}>
             {status?.running ? <><Icon name="stop" size={14} /> Остановить</> : <><Icon name="play" size={14} /> Запустить мониторинг</>}
@@ -211,7 +213,7 @@ export default function Monitoring({ onOpenStore }: { onOpenStore: (id: string) 
               <button type="button" className="monitor-store-update-link" onClick={() => onOpenStore(store.id)}>
                 <StoreIcon url={store.url} name={store.name} customIcon={store.customIcon} />
                 <strong>{store.name}</strong>
-                <span className="monitor-store-update-arrow" aria-hidden="true">→</span>
+                <span className="monitor-store-update-arrow"><Icon name="forward" size={14} /></span>
               </button>
               {latest && <span className="monitor-store-update-date"><Icon name="clock" size={13} /> Изменения · {formatDate(latest.checkedAt)}</span>}
             </div>

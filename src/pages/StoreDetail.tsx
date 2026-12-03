@@ -234,7 +234,7 @@ export default function StoreDetail({ storeId, onBack, onOpenSimilar }: Props) {
             {scanning ? 'Сканирование…' : <><Icon name="search" size={14} /> Сканировать сайт</>}
           </button>
           <button className="btn" onClick={checkNow} disabled={checking || store.status === 'checking'}>
-            {checking ? 'Проверка…' : <><Icon name="zap" size={14} /> Проверить цены</>}
+            {checking ? 'Проверка…' : <><Icon name="scan" size={14} /> Проверить цены</>}
           </button>
           <button className="btn primary" onClick={() => setShowAddProduct(true)}><Icon name="plus" size={14} /> Товар</button>
         </div>

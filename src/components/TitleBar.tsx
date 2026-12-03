@@ -1,4 +1,5 @@
 import Logo from './Logo'
+import { Icon } from './icons'
 
 export default function TitleBar() {
   const platform = window.observa?.platform || ''
@@ -16,9 +17,7 @@ export default function TitleBar() {
           aria-label="Свернуть"
           data-tooltip="Свернуть" data-tip="bottom"
         >
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <path d="M2 6h8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          </svg>
+          <Icon name="minimize" size={14} />
         </button>
         <button
           className="titlebar-btn"
@@ -26,9 +25,7 @@ export default function TitleBar() {
           aria-label="Развернуть"
           data-tooltip="Развернуть" data-tip="bottom"
         >
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <rect x="2" y="2" width="8" height="8" rx="1" stroke="currentColor" strokeWidth="1.2" />
-          </svg>
+          <Icon name="maximize" size={14} />
         </button>
         <button
           className="titlebar-btn close"
@@ -36,9 +33,7 @@ export default function TitleBar() {
           aria-label="Закрыть"
           data-tooltip="Закрыть" data-tip="bottom"
         >
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          </svg>
+          <Icon name="close" size={14} />
         </button>
       </div>
     </div>

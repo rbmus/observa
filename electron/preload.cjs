@@ -80,6 +80,14 @@ contextBridge.exposeInMainWorld('observa', {
 
   // analytics
   analyticsSummary: getAnalyticsSummary,
+  analyticsMarketModelStatus: () => ipcRenderer.invoke('analytics:marketModelStatus'),
+  onMarketAiProgress: (cb) => {
+    const listener = (_, state) => cb(state)
+    ipcRenderer.on('analytics:marketProgress', listener)
+    return () => ipcRenderer.removeListener('analytics:marketProgress', listener)
+  },
+  analyticsMarketAi: (storeId) => ipcRenderer.invoke('analytics:marketAi', storeId),
+  analyticsMarketDiscovery: (storeId, query) => ipcRenderer.invoke('analytics:marketDiscovery', storeId, query),
   analyticsSimilarProducts: (storeId, productId) => ipcRenderer.invoke('analytics:similarProducts', storeId, productId),
   analyticsPriceDynamics: (storeId, productId) => ipcRenderer.invoke('analytics:priceDynamics', storeId, productId),
   analyticsSaveMatch: (refs, label) => ipcRenderer.invoke('analytics:saveMatch', refs, label),

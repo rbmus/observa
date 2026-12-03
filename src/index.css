@@ -1332,9 +1332,9 @@ select option { color: var(--text); background: var(--bg-card); }
 .check-change-icon { display: inline-grid; place-items: center; flex: 0 0 25px; width: 25px; height: 25px; border-radius: 6px; color: var(--check-tone, var(--accent-hover)); background: var(--check-fill, var(--accent-glow)); }
 .check-change-label { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
 .check-change-count { padding: 2px 6px; border-radius: 999px; font-size: 11px; color: var(--check-tone); background: var(--check-fill); font-variant-numeric: tabular-nums; }
-.check-change-chevron { width: 6px; height: 6px; flex: 0 0 6px; margin: -3px 4px 0; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; color: var(--text-secondary); transform: rotate(45deg); }
+.check-change-chevron { display: flex; color: var(--text-secondary); }
 .check-change-group[open] > summary { border-bottom: 1px solid var(--border); }
-.check-change-group[open] .check-change-chevron { transform: rotate(225deg); margin-top: 3px; }
+.check-change-group[open] .check-change-chevron { transform: rotate(180deg); }
 .check-change-note { padding: 7px 10px 0; margin: 0; }
 .check-change-list { list-style: none; padding: 0 10px; margin: 0; }
 .check-change-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 12px; padding-block: 7px; }
@@ -1585,3 +1585,30 @@ select option { color: var(--text); background: var(--bg-card); }
 .update-modal-note { margin: 0 0 14px; color: var(--text-secondary); font-size: 13px; }
 .update-modal-progress { height: 6px; margin-bottom: 14px; border-radius: 999px; background: var(--surface-sunken); overflow: hidden; }
 .update-modal-progress-bar { height: 100%; border-radius: 999px; background: var(--accent); transition: width .3s ease; }
+
+.market-ai { display: grid; gap: 12px; }
+.market-ai-panel { min-width: 0; padding: 16px; }
+.market-ai-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
+.market-ai-panel h3 { margin: 0 0 6px; font-size: 12px; }
+.market-ai-panel p { margin: 6px 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.market-ai-panel p[role="alert"] { color: var(--red); }
+.market-ai-heading, .market-ai-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.market-ai-heading { justify-content: space-between; }
+.market-ai-panel form { margin-top: 12px; }
+.market-ai-actions .search-box { flex: 1 1 270px; }
+.market-ai-model-progress { display: grid; gap: 5px; margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.market-ai-model-progress progress { width: min(100%, 300px); accent-color: var(--accent); }
+.market-ai-list summary { cursor: pointer; color: var(--text-secondary); }
+.market-ai-metrics { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.market-ai-metrics span { display: flex; align-items: baseline; gap: 8px; padding: 7px 10px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
+.market-ai-metrics b { font-size: 16px; }
+.market-ai-price-examples + .market-ai-price-examples { margin-top: 14px; }
+.market-ai-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.market-ai-list > li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; gap: 5px 12px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.market-ai-list > li > :is(strong, button, span, small, details) { grid-column: 1; justify-self: start; text-align: left; }
+.market-ai-list > li > :is(span, small) { color: var(--text-secondary); }
+.market-ai-list > li > b { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.market-ai-store-link { display: inline-flex; align-items: center; gap: 7px; }
+.market-ai-score { background: var(--accent-glow); color: var(--accent-hover); border-radius: 999px; padding: 3px 7px; }
+.market-ai-pairs { padding-inline-start: 16px; margin: 5px 0 0; }
+.market-ai-pairs li + li { margin-top: 4px; }
